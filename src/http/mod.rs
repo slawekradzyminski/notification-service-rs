@@ -1,0 +1,520 @@
+//! The HTTP API. Requests pass, in order: correlation (`X-Request-Id`, trace context, the server
+//! span), authentication (a present but invalid bearer token is rejected everywhere; a missing one
+//! only outside the public paths), routing and the endpoint. Routing is an explicit table with
+//! Spring MVC's rules: a literal segment beats a variable, a path that matches with another method
+//! is 405 with `Allow`, anything else 404, all in the API's `{"message": ...}` shape.
+
+pub mod actuator;
+pub mod handlers;
+pub mod openapi;
+pub mod params;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use crate::auth::{self, Principal, TokenValidator};
+use crate::config::Config;
+use crate::correlation;
+use crate::emails::Emails;
+use crate::error::{ApiError, InternalError};
+use crate::metrics::Metrics;
+use crate::ratelimit::RateLimiter;
+use crate::telemetry::Spans;
+use crate::webhooks::Webhooks;
+
+/// Largest accepted request body.
+const MAX_BODY: usize = 1024 * 1024;
+
+pub struct AppState {
+    pub config: Arc<Config>,
+    pub pool: PgPool,
+    pub webhooks: Arc<Webhooks>,
+    pub emails: Arc<Emails>,
+    pub validator: Arc<TokenValidator>,
+    pub rate_limiter: Arc<RateLimiter>,
+    pub metrics: Arc<Metrics>,
+    pub spans: Spans,
+    pub openapi: Arc<Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+    EventTypes,
+    ListWebhooks,
+    CreateWebhook,
+    GetWebhook,
+    UpdateWebhook,
+    DeleteWebhook,
+    RotateSecret,
+    TestWebhook,
+    Deliveries,
+    Delivery,
+    Redeliver,
+    CreateInbox,
+    ListInboxes,
+    InboxRequests,
+    DeleteInbox,
+    AdminWebhooks,
+    NotificationEmails,
+    GetOutbox,
+    ClearOutbox,
+    ApiDocs,
+    ApiDocsYaml,
+    Health,
+    HealthGroup,
+    Prometheus,
+    ActuatorIndex,
+}
+
+/// `(method, pattern, endpoint)`; `{x}` is a path variable.
+const ROUTES: &[(Method, &str, Endpoint)] = &[
+    (
+        Method::GET,
+        "/api/v1/webhooks/event-types",
+        Endpoint::EventTypes,
+    ),
+    (Method::GET, "/api/v1/webhooks", Endpoint::ListWebhooks),
+    (Method::POST, "/api/v1/webhooks", Endpoint::CreateWebhook),
+    (Method::GET, "/api/v1/webhooks/{id}", Endpoint::GetWebhook),
+    (
+        Method::PUT,
+        "/api/v1/webhooks/{id}",
+        Endpoint::UpdateWebhook,
+    ),
+    (
+        Method::DELETE,
+        "/api/v1/webhooks/{id}",
+        Endpoint::DeleteWebhook,
+    ),
+    (
+        Method::POST,
+        "/api/v1/webhooks/{id}/rotate-secret",
+        Endpoint::RotateSecret,
+    ),
+    (
+        Method::POST,
+        "/api/v1/webhooks/{id}/test",
+        Endpoint::TestWebhook,
+    ),
+    (
+        Method::GET,
+        "/api/v1/webhooks/{id}/deliveries",
+        Endpoint::Deliveries,
+    ),
+    (
+        Method::GET,
+        "/api/v1/webhooks/{id}/deliveries/{deliveryId}",
+        Endpoint::Delivery,
+    ),
+    (
+        Method::POST,
+        "/api/v1/webhooks/{id}/deliveries/{deliveryId}/redeliver",
+        Endpoint::Redeliver,
+    ),
+    (
+        Method::POST,
+        "/api/v1/webhook-inboxes",
+        Endpoint::CreateInbox,
+    ),
+    (
+        Method::GET,
+        "/api/v1/webhook-inboxes",
+        Endpoint::ListInboxes,
+    ),
+    (
+        Method::GET,
+        "/api/v1/webhook-inboxes/{token}/requests",
+        Endpoint::InboxRequests,
+    ),
+    (
+        Method::DELETE,
+        "/api/v1/webhook-inboxes/{token}",
+        Endpoint::DeleteInbox,
+    ),
+    (
+        Method::GET,
+        "/api/v1/admin/webhooks",
+        Endpoint::AdminWebhooks,
+    ),
+    (
+        Method::GET,
+        "/api/v1/notifications/emails",
+        Endpoint::NotificationEmails,
+    ),
+    (
+        Method::GET,
+        "/api/v1/local/notifications/outbox",
+        Endpoint::GetOutbox,
+    ),
+    (
+        Method::DELETE,
+        "/api/v1/local/notifications/outbox",
+        Endpoint::ClearOutbox,
+    ),
+    (Method::GET, "/v3/api-docs", Endpoint::ApiDocs),
+    (Method::GET, "/v3/api-docs.yaml", Endpoint::ApiDocsYaml),
+    (Method::GET, "/actuator/health", Endpoint::Health),
+    (
+        Method::GET,
+        "/actuator/health/{group}",
+        Endpoint::HealthGroup,
+    ),
+    (Method::GET, "/actuator/prometheus", Endpoint::Prometheus),
+    (Method::GET, "/actuator", Endpoint::ActuatorIndex),
+];
+
+pub struct Matched {
+    pub endpoint: Endpoint,
+    pub pattern: &'static str,
+    pub params: Vec<(&'static str, String)>,
+}
+
+pub enum RouteMatch {
+    Found(Matched),
+    MethodNotAllowed(Vec<Method>),
+    NotFound,
+}
+
+fn match_pattern(
+    pattern: &'static str,
+    path: &str,
+) -> Option<(usize, Vec<(&'static str, String)>)> {
+    let pattern_segments: Vec<&'static str> = pattern.split('/').collect();
+    let path_segments: Vec<&str> = path.split('/').collect();
+    if pattern_segments.len() != path_segments.len() {
+        return None;
+    }
+    let mut params = Vec::new();
+    for (expected, actual) in pattern_segments.iter().zip(&path_segments) {
+        if let Some(name) = expected.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            if actual.is_empty() {
+                return None;
+            }
+            params.push((name, params::decode(actual)));
+        } else if expected != actual {
+            return None;
+        }
+    }
+    Some((params.len(), params))
+}
+
+/// Whether the endpoint exists in this configuration (actuator exposure, local outbox).
+fn enabled(endpoint: Endpoint, config: &Config) -> bool {
+    match endpoint {
+        Endpoint::Health | Endpoint::HealthGroup => config.exposes("health"),
+        Endpoint::Prometheus => config.exposes("prometheus"),
+        _ => true,
+    }
+}
+
+/// A matching route: its number of variables, the route and the variable values.
+type Candidate = (
+    usize,
+    &'static (Method, &'static str, Endpoint),
+    Vec<(&'static str, String)>,
+);
+
+pub fn route(method: &Method, path: &str, config: &Config) -> RouteMatch {
+    let lookup = if method == Method::HEAD {
+        Method::GET
+    } else {
+        method.clone()
+    };
+    let mut candidates: Vec<Candidate> = ROUTES
+        .iter()
+        .filter(|(_, _, endpoint)| enabled(*endpoint, config))
+        .filter_map(|route| {
+            match_pattern(route.1, path).map(|(vars, params)| (vars, route, params))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return RouteMatch::NotFound;
+    }
+    candidates.sort_by_key(|(vars, _, _)| *vars);
+    if let Some((_, (_, pattern, endpoint), params)) = candidates
+        .iter()
+        .find(|(_, (route_method, _, _), _)| *route_method == lookup)
+    {
+        return RouteMatch::Found(Matched {
+            endpoint: *endpoint,
+            pattern,
+            params: params.clone(),
+        });
+    }
+    let mut allowed: Vec<Method> = Vec::new();
+    for (_, (route_method, _, _), _) in &candidates {
+        if !allowed.contains(route_method) {
+            allowed.push(route_method.clone());
+        }
+    }
+    RouteMatch::MethodNotAllowed(allowed)
+}
+
+/// Paths open without a token (Spring Security's `permitAll` matchers).
+fn is_public(path: &str) -> bool {
+    path == "/v3/api-docs"
+        || path.starts_with("/v3/api-docs/")
+        || path == "/v3/api-docs.yaml"
+        || path == "/actuator/health"
+        || path.starts_with("/actuator/health/")
+        || path == "/actuator/prometheus"
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new().fallback(serve).with_state(state)
+}
+
+/// The filter-chain error body (`application/json;charset=UTF-8`).
+fn filter_error(status: StatusCode, message: &str) -> Response {
+    let mut response = (status, json!({ "message": message }).to_string()).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json;charset=UTF-8"),
+    );
+    response
+}
+
+fn add_security_headers(headers: &mut HeaderMap) {
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("x-xss-protection", "0"),
+        (
+            "cache-control",
+            "no-cache, no-store, max-age=0, must-revalidate",
+        ),
+        ("pragma", "no-cache"),
+        ("expires", "0"),
+        ("x-frame-options", "DENY"),
+    ] {
+        if !headers.contains_key(name) {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+    }
+}
+
+async fn serve(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    let started = Instant::now();
+    let (parts, body) = request.into_parts();
+    let request_id = correlation::valid_request_id(
+        parts
+            .headers
+            .get(correlation::REQUEST_ID_HEADER)
+            .and_then(|v| v.to_str().ok()),
+    )
+    .unwrap_or_else(correlation::new_request_id);
+    let incoming = correlation::parse_traceparent(
+        parts
+            .headers
+            .get(correlation::TRACEPARENT_HEADER)
+            .and_then(|v| v.to_str().ok()),
+    );
+    let path = parts.uri.path().to_string();
+    let matched = route(&parts.method, &path, &state.config);
+    let pattern = match &matched {
+        RouteMatch::Found(found) => Some(found.pattern),
+        _ => None,
+    };
+    let method_name = parts.method.as_str().to_ascii_lowercase();
+    let span_name = pattern.map_or_else(
+        || format!("http {method_name}"),
+        |pattern| format!("http {method_name} {pattern}"),
+    );
+    let (context, span) =
+        state
+            .spans
+            .start_server(span_name, request_id.clone(), incoming.as_ref());
+    let bytes = axum::body::to_bytes(body, MAX_BODY)
+        .await
+        .unwrap_or_default();
+    let mut response = correlation::scope(
+        context,
+        Box::pin(handle(
+            &state,
+            &parts.method,
+            &path,
+            parts.uri.query(),
+            &parts.headers,
+            bytes,
+            matched,
+        )),
+    )
+    .await;
+    let status = response.status();
+    span.set_attribute("http.response.status_code", status.as_u16().to_string());
+    if status.is_server_error() {
+        span.error(status.canonical_reason().unwrap_or("error"));
+    }
+    if response.extensions().get::<InternalError>().is_some() {
+        response = with_path(response, &path).await;
+    }
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        headers.insert(correlation::REQUEST_ID_HEADER, value);
+    }
+    add_security_headers(headers);
+    if parts.method == Method::HEAD {
+        *response.body_mut() = Body::empty();
+    }
+    let uri = match (pattern, status.as_u16()) {
+        (Some("/actuator/health/{group}"), _) => "/actuator/health/**".to_string(),
+        (Some(pattern), _) => pattern.to_string(),
+        (None, 404) => "NOT_FOUND".to_string(),
+        (None, _) => "UNKNOWN".to_string(),
+    };
+    state.metrics.record_request(
+        parts.method.as_str(),
+        &uri,
+        status.as_u16(),
+        started.elapsed(),
+    );
+    response
+}
+
+/// Adds `path` to Spring Boot's default error body of a 500.
+async fn with_path(response: Response, path: &str) -> Response {
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX_BODY)
+        .await
+        .unwrap_or_default();
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    if let Value::Object(map) = &mut value {
+        map.insert("path".into(), json!(path));
+    }
+    Response::from_parts(parts, Body::from(value.to_string()))
+}
+
+async fn handle(
+    state: &AppState,
+    method: &Method,
+    path: &str,
+    query: Option<&str>,
+    headers: &HeaderMap,
+    body: Bytes,
+    matched: RouteMatch,
+) -> Response {
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let principal: Option<Principal> = match auth::extract_token(authorization) {
+        Some(token) => match state.validator.authenticate(token).await {
+            Ok(principal) => Some(principal),
+            Err(error) => return filter_error(error.status, &error.message),
+        },
+        None => None,
+    };
+    if principal.is_none() && !is_public(path) {
+        return filter_error(StatusCode::UNAUTHORIZED, "Unauthorized");
+    }
+    match matched {
+        RouteMatch::NotFound => ApiError::not_found("Resource not found").into_response(),
+        RouteMatch::MethodNotAllowed(allowed) => {
+            if method == Method::OPTIONS {
+                let mut methods = Vec::new();
+                for method in &allowed {
+                    methods.push(method.clone());
+                    if *method == Method::GET {
+                        methods.push(Method::HEAD);
+                    }
+                }
+                methods.push(Method::OPTIONS);
+                return allow_response(StatusCode::OK, &methods, Body::empty());
+            }
+            let body =
+                json!({ "message": format!("Method {method} is not supported for this endpoint") });
+            let mut response = allow_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                &allowed,
+                Body::from(body.to_string()),
+            );
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            response
+        }
+        RouteMatch::Found(found) => {
+            let query = params::query_pairs(query);
+            let request = handlers::Call {
+                state,
+                principal: principal.as_ref(),
+                params: &found.params,
+                query: &query,
+                headers,
+                body: &body,
+            };
+            match handlers::dispatch(found.endpoint, request).await {
+                Ok(response) => response,
+                Err(error) => error.into_response(),
+            }
+        }
+    }
+}
+
+fn allow_response(status: StatusCode, methods: &[Method], body: Body) -> Response {
+    let allow = methods
+        .iter()
+        .map(Method::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    if let Ok(value) = HeaderValue::from_str(&allow) {
+        response.headers_mut().insert(header::ALLOW, value);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Settings;
+
+    fn config() -> Config {
+        Config::load(&Settings::from_map(std::collections::HashMap::new())).unwrap()
+    }
+
+    #[test]
+    fn literal_segments_beat_variables_and_other_methods_are_405() {
+        let config = config();
+        let RouteMatch::Found(found) = route(&Method::GET, "/api/v1/webhooks/event-types", &config)
+        else {
+            panic!("no match");
+        };
+        assert_eq!(found.endpoint, Endpoint::EventTypes);
+        let RouteMatch::Found(put) = route(&Method::PUT, "/api/v1/webhooks/event-types", &config)
+        else {
+            panic!("no match");
+        };
+        assert_eq!(put.endpoint, Endpoint::UpdateWebhook);
+        assert_eq!(put.params, vec![("id", "event-types".to_string())]);
+        let RouteMatch::MethodNotAllowed(allowed) =
+            route(&Method::PATCH, "/api/v1/webhooks", &config)
+        else {
+            panic!("not 405");
+        };
+        assert_eq!(allowed, vec![Method::GET, Method::POST]);
+        assert!(matches!(
+            route(&Method::GET, "/api/v1/webhooks/", &config),
+            RouteMatch::NotFound
+        ));
+        assert!(matches!(
+            route(&Method::GET, "/actuator/info", &config),
+            RouteMatch::NotFound
+        ));
+    }
+
+    #[test]
+    fn only_documentation_and_health_are_public() {
+        assert!(is_public("/v3/api-docs") && is_public("/actuator/health/liveness"));
+        assert!(is_public("/actuator/prometheus"));
+        assert!(!is_public("/actuator/info") && !is_public("/api/v1/webhooks/event-types"));
+    }
+}

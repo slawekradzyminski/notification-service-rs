@@ -1,0 +1,432 @@
+//! Durable state of webhook deliveries: creating them, claiming one for an attempt and recording
+//! the outcome (retry backoff, final status, the subscription's failure counter and automatic
+//! disabling). Event deliveries are recorded in the feed handler's transaction, so they commit
+//! with the event's `processed_events` row; claiming and recording run in their own transactions.
+//! A new delivery stores the request id and traceparent of the work that queued it.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use crate::backend::FeedEvent;
+use crate::correlation;
+use crate::webhooks::Webhooks;
+use crate::webhooks::event_types::PING;
+use crate::webhooks::model::{DELIVERED, Delivery, FAILED, PENDING, Subscription};
+use crate::webhooks::payloads;
+
+pub const MAX_ERROR: usize = 1000;
+
+/// Everything one attempt needs, read in the claiming transaction.
+#[derive(Clone, Debug)]
+pub struct Attempt {
+    pub delivery_id: Uuid,
+    pub subscription_id: i64,
+    pub username: String,
+    pub url: String,
+    pub secret: String,
+    pub event_type: String,
+    pub payload: String,
+    pub request_id: Option<String>,
+    pub traceparent: Option<String>,
+}
+
+/// Result of one attempt. Non-retryable failures (a target the SSRF guard blocks, a missing
+/// inbox) end the delivery at once; others are retried with backoff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub success: bool,
+    pub status_code: Option<i32>,
+    pub error: Option<String>,
+    pub response_snippet: Option<String>,
+    pub duration_ms: i64,
+    pub retryable: bool,
+}
+
+pub const MAX_SNIPPET: usize = 500;
+
+impl Outcome {
+    pub fn delivered(status: u16, body: &str, duration_ms: i64) -> Self {
+        Self {
+            success: true,
+            status_code: Some(i32::from(status)),
+            error: None,
+            response_snippet: snippet(body),
+            duration_ms,
+            retryable: false,
+        }
+    }
+
+    pub fn failed(
+        status: Option<u16>,
+        error: String,
+        body: Option<&str>,
+        duration_ms: i64,
+    ) -> Self {
+        Self {
+            success: false,
+            status_code: status.map(i32::from),
+            error: Some(error),
+            response_snippet: body.and_then(snippet),
+            duration_ms,
+            retryable: true,
+        }
+    }
+
+    pub fn rejected(error: String, duration_ms: i64) -> Self {
+        Self {
+            success: false,
+            status_code: None,
+            error: Some(error),
+            response_snippet: None,
+            duration_ms,
+            retryable: false,
+        }
+    }
+}
+
+/// The first 500 characters (UTF-16 units, as Java's `substring`), or `None` for an empty body.
+pub fn snippet(body: &str) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(body, MAX_SNIPPET))
+}
+
+/// At most `max` UTF-16 code units, never splitting a character.
+pub fn truncate_chars(value: &str, max: usize) -> String {
+    let mut units = 0;
+    let mut end = value.len();
+    for (index, c) in value.char_indices() {
+        if units + c.len_utf16() > max {
+            end = index;
+            break;
+        }
+        units += c.len_utf16();
+    }
+    value[..end].to_string()
+}
+
+/// 1, 2, 4, ... times the initial backoff after the 1st, 2nd, 3rd ... failed attempt.
+pub fn backoff(attempts: i32, initial: Duration) -> Duration {
+    let exponent = u32::try_from((attempts - 1).clamp(0, 20)).unwrap_or(0);
+    initial.saturating_mul(1u32 << exponent)
+}
+
+fn chrono_duration(duration: Duration) -> chrono::Duration {
+    chrono::Duration::from_std(duration).unwrap_or(chrono::Duration::MAX)
+}
+
+pub async fn find(pool: &PgPool, id: Uuid) -> Result<Option<Delivery>, sqlx::Error> {
+    sqlx::query_as("SELECT * FROM webhook_deliveries WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+impl Webhooks {
+    async fn insert(
+        &self,
+        conn: &mut PgConnection,
+        subscription_id: i64,
+        event_id: Uuid,
+        event_type: &str,
+        payload: &str,
+    ) -> Result<Delivery, sqlx::Error> {
+        let now = self.clock.now();
+        let context = correlation::current();
+        sqlx::query_as("INSERT INTO webhook_deliveries (id, subscription_id, event_id, event_type, payload, status, \
+             attempts, next_attempt_at, created_at, request_id, traceparent) \
+             VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, $6, $7, $8) RETURNING *")
+        .bind(Uuid::new_v4())
+        .bind(subscription_id)
+        .bind(event_id)
+        .bind(event_type)
+        .bind(payload)
+        .bind(now)
+        .bind(context.request_id.clone())
+        .bind(context.traceparent())
+        .fetch_one(conn)
+        .await
+    }
+
+    /// One PENDING delivery per active subscription of the event's owner that lists its type,
+    /// in the caller's transaction.
+    ///
+    /// # Errors
+    ///
+    /// A database failure, or `Err(Ok(message))`-style poison: see [`RecordError`].
+    pub async fn record_event(
+        &self,
+        conn: &mut PgConnection,
+        event: &FeedEvent,
+    ) -> Result<Vec<Uuid>, RecordError> {
+        let Some(username) = &event.username else {
+            return Ok(Vec::new());
+        };
+        let subscriptions: Vec<Subscription> = sqlx::query_as(
+            "SELECT * FROM webhook_subscriptions WHERE username = $1 AND active ORDER BY id",
+        )
+        .bind(username)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut payload: Option<String> = None;
+        let mut created = Vec::new();
+        for subscription in subscriptions {
+            if !subscription.subscribes_to(event.type_name()) {
+                continue;
+            }
+            if payload.is_none() {
+                payload = Some(payloads::for_event(event).map_err(RecordError::Malformed)?);
+            }
+            let event_id = event
+                .id
+                .ok_or_else(|| RecordError::Malformed("Feed event lacks id".into()))?;
+            let delivery = self
+                .insert(
+                    conn,
+                    subscription.id,
+                    event_id,
+                    event.type_name(),
+                    payload.as_deref().unwrap_or_default(),
+                )
+                .await?;
+            created.push(delivery.id);
+        }
+        Ok(created)
+    }
+
+    pub async fn record_ping(&self, subscription: &Subscription) -> Result<Delivery, sqlx::Error> {
+        let event_id = Uuid::new_v4();
+        let payload = payloads::ping(&event_id, &self.clock.now(), subscription.id);
+        let mut conn = self.pool.acquire().await?;
+        self.insert(&mut conn, subscription.id, event_id, PING, &payload)
+            .await
+    }
+
+    /// A new delivery of the same event with the same body; the original stays as it was.
+    pub async fn record_redelivery(&self, original: &Delivery) -> Result<Delivery, sqlx::Error> {
+        let mut conn = self.pool.acquire().await?;
+        self.insert(
+            &mut conn,
+            original.subscription_id,
+            original.event_id,
+            &original.event_type,
+            &original.payload,
+        )
+        .await
+    }
+
+    fn lease(&self) -> Duration {
+        self.config.timeout.saturating_mul(2) + Duration::from_secs(30)
+    }
+
+    /// Claims a due PENDING delivery for one attempt. `None` when another sender holds it, it is
+    /// not due, or its subscription is gone or disabled (the delivery then ends FAILED).
+    pub async fn claim(&self, delivery_id: Uuid) -> Result<Option<Attempt>, sqlx::Error> {
+        let now = self.clock.now();
+        let mut tx = self.pool.begin().await?;
+        let claimed = sqlx::query(
+            "UPDATE webhook_deliveries SET next_attempt_at = $4 \
+             WHERE id = $1 AND status = $2 AND next_attempt_at <= $3",
+        )
+        .bind(delivery_id)
+        .bind(PENDING)
+        .bind(now)
+        .bind(now + chrono_duration(self.lease()))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if claimed != 1 {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        let delivery: Delivery = sqlx::query_as("SELECT * FROM webhook_deliveries WHERE id = $1")
+            .bind(delivery_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let subscription: Option<Subscription> =
+            sqlx::query_as("SELECT * FROM webhook_subscriptions WHERE id = $1")
+                .bind(delivery.subscription_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(owner) = subscription.filter(|s| s.active) else {
+            sqlx::query(
+                "UPDATE webhook_deliveries SET status = $2, next_attempt_at = NULL, \
+                 last_error = 'Subscription is disabled' WHERE id = $1",
+            )
+            .bind(delivery_id)
+            .bind(FAILED)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            self.metrics.given_up("webhook");
+            return Ok(None);
+        };
+        // A secret that does not decrypt rolls the claim back, as the Java transaction did.
+        let secret = self
+            .secrets
+            .reveal(&owner.secret)
+            .map_err(sqlx::Error::Protocol)?;
+        tx.commit().await?;
+        Ok(Some(Attempt {
+            delivery_id: delivery.id,
+            subscription_id: owner.id,
+            username: owner.username,
+            url: owner.url,
+            secret,
+            event_type: delivery.event_type,
+            payload: delivery.payload,
+            request_id: delivery.request_id,
+            traceparent: delivery.traceparent,
+        }))
+    }
+
+    /// Records an attempt and returns the updated delivery.
+    pub async fn record(
+        &self,
+        delivery_id: Uuid,
+        outcome: &Outcome,
+    ) -> Result<Delivery, sqlx::Error> {
+        let now = self.clock.now();
+        let mut tx = self.pool.begin().await?;
+        let delivery: Delivery =
+            sqlx::query_as("SELECT * FROM webhook_deliveries WHERE id = $1 FOR UPDATE")
+                .bind(delivery_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let attempts = delivery.attempts + 1;
+        let subscription: Option<Subscription> =
+            sqlx::query_as("SELECT * FROM webhook_subscriptions WHERE id = $1 FOR UPDATE")
+                .bind(delivery.subscription_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let error = outcome
+            .error
+            .as_deref()
+            .map(|e| truncate_chars(e, MAX_ERROR));
+        let (status, next_attempt, delivered_at): (
+            &str,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+        ) = if outcome.success {
+            (DELIVERED, None, Some(now))
+        } else if !outcome.retryable || attempts >= self.config.max_attempts {
+            (FAILED, None, None)
+        } else {
+            let delay = backoff(attempts, self.config.initial_backoff);
+            (PENDING, Some(now + chrono_duration(delay)), None)
+        };
+        let updated: Delivery = sqlx::query_as(
+            "UPDATE webhook_deliveries SET attempts = $2, last_status_code = $3, last_error = $4, \
+             response_snippet = $5, duration_ms = $6, status = $7, next_attempt_at = $8, \
+             delivered_at = COALESCE($9, delivered_at) WHERE id = $1 RETURNING *",
+        )
+        .bind(delivery_id)
+        .bind(attempts)
+        .bind(outcome.status_code)
+        .bind(error)
+        .bind(outcome.response_snippet.clone())
+        .bind(outcome.duration_ms)
+        .bind(status)
+        .bind(next_attempt)
+        .bind(delivered_at)
+        .fetch_one(&mut *tx)
+        .await?;
+        if let Some(owner) = subscription {
+            if outcome.success {
+                sqlx::query(
+                    "UPDATE webhook_subscriptions SET consecutive_failures = 0 WHERE id = $1",
+                )
+                .bind(owner.id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                let failures = owner.consecutive_failures + 1;
+                if owner.active && failures >= self.config.auto_disable_after {
+                    let reason = truncate_chars(
+                        &format!(
+                            "Disabled after {failures} consecutive failed deliveries; last error: {}",
+                            outcome.error.as_deref().unwrap_or("null")
+                        ),
+                        500,
+                    );
+                    sqlx::query(
+                        "UPDATE webhook_subscriptions SET consecutive_failures = $2, active = false, \
+                         disabled_reason = $3, updated_at = $4 WHERE id = $1",
+                    )
+                    .bind(owner.id)
+                    .bind(failures)
+                    .bind(reason)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE webhook_subscriptions SET consecutive_failures = $2 WHERE id = $1",
+                    )
+                    .bind(owner.id)
+                    .bind(failures)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+        tx.commit().await?;
+        if status == FAILED {
+            self.metrics.given_up("webhook");
+        }
+        Ok(updated)
+    }
+
+    pub async fn due_ids(&self, limit: i64) -> Result<Vec<Uuid>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT id FROM webhook_deliveries WHERE status = $1 AND next_attempt_at <= $2 \
+             ORDER BY next_attempt_at, created_at LIMIT $3",
+        )
+        .bind(PENDING)
+        .bind(self.clock.now())
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+    }
+}
+
+/// Why recording an event's deliveries failed: the database, or the event itself.
+#[derive(Debug)]
+pub enum RecordError {
+    Database(sqlx::Error),
+    Malformed(String),
+}
+
+impl From<sqlx::Error> for RecordError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_starts_at_one_minute_and_doubles() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(backoff(1, minute), minute);
+        assert_eq!(backoff(2, minute), minute * 2);
+        assert_eq!(backoff(3, minute), minute * 4);
+        assert_eq!(backoff(7, minute), minute * 64);
+        assert_eq!(backoff(0, minute), minute);
+    }
+
+    #[test]
+    fn errors_and_snippets_are_cut_at_their_limits() {
+        assert_eq!(truncate_chars(&"x".repeat(1_200), MAX_ERROR).len(), 1_000);
+        assert_eq!(truncate_chars("ab", 5), "ab");
+        assert_eq!(truncate_chars("aé😀b", 3), "aé");
+        assert_eq!(snippet(""), None);
+        assert_eq!(snippet(&"y".repeat(600)).unwrap().len(), 500);
+    }
+}

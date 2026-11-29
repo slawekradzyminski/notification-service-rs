@@ -1,0 +1,2384 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Notification Service API",
+    "description": "User webhooks (subscriptions, signed deliveries, inboxes) and commerce emails. Uses the access tokens issued by the backend. Requests may carry X-Request-Id and a W3C traceparent; every response answers X-Request-Id.",
+    "version": "1.0"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:16005",
+      "description": "Generated server url"
+    }
+  ],
+  "tags": [
+    {
+      "name": "local-notification-outbox",
+      "description": "Commerce emails captured instead of being sent (local outbox transport)"
+    },
+    {
+      "name": "Notifications",
+      "description": "Commerce emails sent to you (payments, shipments, returns, loyalty, gift cards)"
+    },
+    {
+      "name": "Webhooks",
+      "description": "Signed HTTP callbacks for your order events, with a delivery log and retries"
+    },
+    {
+      "name": "Webhook inboxes",
+      "description": "Built-in webhook receivers, so no external server is needed"
+    }
+  ],
+  "paths": {
+    "/api/v1/webhooks/{id}": {
+      "get": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Get webhook subscription",
+        "description": "Returns one of the caller's subscriptions.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Subscription returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSubscriptionDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Update webhook subscription",
+        "description": "Replaces url, events and description; active=false pauses deliveries and active=true re-enables an (auto-)disabled subscription and resets its failure counter. The URL is checked again. The secret is unchanged.",
+        "operationId": "update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookUpdateDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Subscription updated",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSubscriptionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body, unknown event type or rejected URL",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationErrorsDto"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorDto"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Delete webhook subscription",
+        "description": "Deletes the subscription and its delivery log.",
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Subscription deleted",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks": {
+      "get": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "List my webhook subscriptions",
+        "description": "Returns the caller's subscriptions, oldest first. Secrets are never included.",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "Subscriptions returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WebhookSubscriptionDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Create webhook subscription",
+        "description": "Subscribes a public http(s) URL on port 80 or 443 (or inbox://<token> of one of your inboxes) to your order events. URLs resolving to loopback, private, link-local or other internal addresses are rejected. The response contains the signing secret, which is shown only once. At most 5 subscriptions per user.",
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookCreateDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Subscription created; secret included once",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSubscriptionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body, unknown event type or rejected URL",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationErrorsDto"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorDto"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Subscription limit reached",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}/test": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Send test webhook",
+        "description": "Sends a webhook.ping event now (waiting up to 5 seconds for the receiver) and returns the recorded delivery. A failed ping is retried like any other delivery.",
+        "operationId": "test",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Ping sent; the delivery shows the outcome",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDeliveryDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Subscription is disabled",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}/rotate-secret": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Rotate webhook secret",
+        "description": "Replaces the signing secret and returns the new one once. Later deliveries, including retries of earlier events, are signed with it.",
+        "operationId": "rotateSecret",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Secret rotated; new secret included once",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSubscriptionDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}/deliveries/{deliveryId}/redeliver": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Redeliver webhook",
+        "description": "Sends the event of an earlier delivery again, now, as a new delivery with the same event id and body and a fresh signature. The original delivery is unchanged.",
+        "operationId": "redeliver",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "deliveryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Redelivery sent; the new delivery shows the outcome",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDeliveryDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid delivery id",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription or delivery not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Subscription is disabled",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhook-inboxes": {
+      "get": {
+        "tags": [
+          "Webhook inboxes"
+        ],
+        "summary": "List my webhook inboxes",
+        "description": "Returns the caller's inboxes, oldest first.",
+        "operationId": "list_1",
+        "responses": {
+          "200": {
+            "description": "Inboxes returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WebhookInboxDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Webhook inboxes"
+        ],
+        "summary": "Create webhook inbox",
+        "description": "Creates a receiver addressed as inbox://<token>. Use that URL in a subscription; deliveries to it are signed and logged like HTTP deliveries but stored here. At most 3 inboxes per user.",
+        "operationId": "create_1",
+        "responses": {
+          "201": {
+            "description": "Inbox created",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookInboxDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Inbox limit reached",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}/deliveries": {
+      "get": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "List webhook deliveries",
+        "description": "Delivery log of a subscription, newest first, optionally filtered by status. Negative page is clamped to zero; size is clamped to 1–100.",
+        "operationId": "deliveries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "PENDING",
+                "DELIVERED",
+                "FAILED"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deliveries returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageDtoWebhookDeliveryDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameter",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}/deliveries/{deliveryId}": {
+      "get": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Get webhook delivery",
+        "description": "Returns one delivery with its payload, last status code, error and response snippet.",
+        "operationId": "delivery",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "deliveryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delivery returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDeliveryDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid delivery id",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The subscription belongs to another user",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Subscription or delivery not found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/event-types": {
+      "get": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "List webhook event types",
+        "description": "Event names a subscription can list in events[]; each is also sent as X-Webhook-Event.",
+        "operationId": "eventTypes",
+        "responses": {
+          "200": {
+            "description": "Event types returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WebhookEventTypeDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhook-inboxes/{token}/requests": {
+      "get": {
+        "tags": [
+          "Webhook inboxes"
+        ],
+        "summary": "List received webhook requests",
+        "description": "Requests delivered to the inbox with their headers and body, newest first; the last 50 are kept.",
+        "operationId": "requests",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Requests returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WebhookInboxRequestDto"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Inbox not found (or it belongs to another user)",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/notifications/emails": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "List my commerce emails",
+        "description": "Commerce emails of the caller, newest first, with the recipient masked. Administrators may pass username to read another user's. Negative page is clamped to zero; size is clamped to 1–100.",
+        "operationId": "list_2",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "query",
+            "description": "Another user's emails (administrators only)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Emails returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageDtoNotificationEmailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameter",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "username names another user and the caller is not an administrator",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/local/notifications/outbox": {
+      "get": {
+        "tags": [
+          "local-notification-outbox"
+        ],
+        "summary": "Fetch the commerce emails captured by the local outbox",
+        "description": "Oldest first, exactly as they would have been sent to the JMS queue. Requires an administrator and, when LOCAL_EMAIL_OUTBOX_ACCESS_KEY is set, X-Local-Outbox-Key.",
+        "operationId": "getOutbox",
+        "parameters": [
+          {
+            "name": "X-Local-Outbox-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized or invalid Bearer token",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator role required, or configured X-Local-Outbox-Key is missing or invalid",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The local outbox is not in use (JMS transport)",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Captured emails returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StoredEmail"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "local-notification-outbox"
+        ],
+        "summary": "Clear the local outbox",
+        "description": "Deletes every captured email.",
+        "operationId": "clearOutbox",
+        "parameters": [
+          {
+            "name": "X-Local-Outbox-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized or invalid Bearer token",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator role required, or configured X-Local-Outbox-Key is missing or invalid",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The local outbox is not in use (JMS transport)",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Outbox cleared",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/webhooks": {
+      "get": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "List all webhook subscriptions",
+        "description": "Administrators list every user's subscriptions by id, optionally for one username. Secrets are never included. Negative page is clamped to zero; size is clamped to 1–100.",
+        "operationId": "list_3",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "query",
+            "description": "Only this user's subscriptions",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Subscriptions returned",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageDtoWebhookSubscriptionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameter",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhook-inboxes/{token}": {
+      "delete": {
+        "tags": [
+          "Webhook inboxes"
+        ],
+        "summary": "Delete webhook inbox",
+        "description": "Deletes the inbox and its requests. Subscriptions that target it fail until they are updated.",
+        "operationId": "delete_1",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Inbox deleted",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "description": "Inbox not found (or it belongs to another user)",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "WebhookUpdateDto": {
+        "type": "object",
+        "description": "Replacement settings of a webhook subscription",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Public http(s) endpoint on port 80 or 443, or inbox://<token> of one of your inboxes",
+            "example": "https://example.com/webhooks/shop",
+            "maxLength": 2048,
+            "minLength": 0,
+            "pattern": "\\S"
+          },
+          "events": {
+            "type": "array",
+            "description": "Event types to receive",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 0
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free-text label; null clears it",
+            "example": "Order sync",
+            "maxLength": 255,
+            "minLength": 0
+          },
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Enable or disable deliveries; null keeps the current value. Re-enabling an auto-disabled subscription resets its failure counter.",
+            "example": true
+          }
+        },
+        "required": [
+          "events",
+          "url"
+        ]
+      },
+      "ValidationErrorsDto": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string",
+          "description": "Validation messages keyed by field name; invalid arguments use the error key",
+          "example": {
+            "email": "Email should be valid"
+          }
+        },
+        "description": "Validation messages keyed by field name; invalid arguments use the error key",
+        "example": {
+          "email": "Email should be valid"
+        },
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ErrorDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Error message",
+            "example": "Error message"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "WebhookSubscriptionDto": {
+        "type": "object",
+        "description": "Webhook subscription",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Subscription id",
+            "example": 1
+          },
+          "username": {
+            "type": "string",
+            "description": "Owner",
+            "example": "client"
+          },
+          "url": {
+            "type": "string",
+            "description": "Target URL",
+            "example": "https://example.com/webhooks/shop"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free-text label",
+            "example": "Order sync"
+          },
+          "events": {
+            "type": "array",
+            "description": "Subscribed event types",
+            "example": [
+              "order.created"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Whether events are delivered",
+            "example": true
+          },
+          "consecutiveFailures": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Failed attempts since the last successful delivery; 20 disables the subscription",
+            "example": 0
+          },
+          "disabledReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the subscription was disabled automatically",
+            "example": "Disabled after 20 consecutive failed deliveries"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Signing secret. Returned only by create and rotate-secret; store it, it is never shown again.",
+            "example": "whsec_q9nZ2l0aHViLmNvbS93ZWJob29rcy1zZWNyZXQtZXhhbXBsZQ"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation time (UTC)",
+            "example": "2026-11-10T20:40:33Z"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last change (UTC)",
+            "example": "2026-11-10T20:40:33Z"
+          }
+        }
+      },
+      "WebhookCreateDto": {
+        "type": "object",
+        "description": "New webhook subscription",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Public http(s) endpoint on port 80 or 443, or inbox://<token> of one of your inboxes",
+            "example": "https://example.com/webhooks/shop",
+            "maxLength": 2048,
+            "minLength": 0,
+            "pattern": "\\S"
+          },
+          "events": {
+            "type": "array",
+            "description": "Event types to receive; see GET /api/v1/webhooks/event-types",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 0
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free-text label",
+            "example": "Order sync",
+            "maxLength": 255,
+            "minLength": 0
+          }
+        },
+        "required": [
+          "events",
+          "url"
+        ]
+      },
+      "WebhookDeliveryDto": {
+        "type": "object",
+        "description": "One event sent to a webhook subscription and the outcome of its last attempt",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Delivery id, sent as X-Webhook-Id",
+            "example": "0b8f4f0e-3f43-4b8e-9d55-4a3f1c1f6a10"
+          },
+          "subscriptionId": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Subscription id",
+            "example": 1
+          },
+          "eventId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Event id (the payload's id); shared by redeliveries of the same event",
+            "example": "6a1f0f57-0f7c-4bb4-8a43-2f9d8f7e8c11"
+          },
+          "eventType": {
+            "type": "string",
+            "description": "Event type, sent as X-Webhook-Event",
+            "example": "order.created"
+          },
+          "status": {
+            "type": "string",
+            "description": "Delivery status",
+            "enum": [
+              "PENDING",
+              "DELIVERED",
+              "FAILED"
+            ],
+            "example": "DELIVERED"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attempts made so far",
+            "example": 1
+          },
+          "nextAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the next retry is due (PENDING only)"
+          },
+          "lastStatusCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "HTTP status of the last attempt, if a response arrived",
+            "example": 200
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt failed",
+            "example": "HTTP 500"
+          },
+          "responseSnippet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First 500 characters of the last response body",
+            "example": "ok"
+          },
+          "durationMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Duration of the last attempt in milliseconds",
+            "example": 42
+          },
+          "payload": {
+            "type": "string",
+            "description": "The exact JSON body that was signed and sent",
+            "example": {
+              "id": "6a1f0f57-0f7c-4bb4-8a43-2f9d8f7e8c11",
+              "type": "order.created",
+              "createdAt": "2026-11-10T20:40:33.120Z",
+              "data": {
+                "orderId": 1,
+                "status": "PENDING",
+                "totalAmount": 40.0
+              }
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation time (UTC)",
+            "example": "2026-11-10T20:40:33Z"
+          },
+          "deliveredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a 2xx response was received"
+          }
+        }
+      },
+      "WebhookInboxDto": {
+        "type": "object",
+        "description": "Built-in webhook receiver",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Inbox token",
+            "example": "Q2xhdWRlIGlzIGEgZ29vZCBib3QgOik"
+          },
+          "url": {
+            "type": "string",
+            "description": "Webhook URL to subscribe with",
+            "example": "inbox://Q2xhdWRlIGlzIGEgZ29vZCBib3QgOik"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation time (UTC)",
+            "example": "2026-11-10T20:40:33Z"
+          }
+        }
+      },
+      "PageDtoWebhookDeliveryDto": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookDeliveryDto"
+            }
+          },
+          "pageNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "totalElements": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalPages": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "WebhookEventTypeDto": {
+        "type": "object",
+        "description": "An event type a webhook can subscribe to",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Wire name used in events[] and X-Webhook-Event",
+            "example": "order.created"
+          },
+          "description": {
+            "type": "string",
+            "description": "When it is sent",
+            "example": "An order was placed"
+          }
+        }
+      },
+      "WebhookInboxRequestDto": {
+        "type": "object",
+        "description": "A webhook request received by an inbox",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Request id",
+            "example": 7
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Receive time (UTC)",
+            "example": "2026-11-10T20:40:33Z"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Request headers",
+            "example": {
+              "X-Webhook-Event": "webhook.ping",
+              "X-Webhook-Signature": "t=1794346833,v1=5f2b..."
+            }
+          },
+          "body": {
+            "type": "string",
+            "description": "Raw request body (at most 16 KB)",
+            "example": {
+              "id": "...",
+              "type": "webhook.ping"
+            }
+          }
+        }
+      },
+      "NotificationEmailDto": {
+        "type": "object",
+        "description": "A commerce email sent (or being sent) to a customer",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Email id",
+            "example": "0b8f4f0e-3f43-4b8e-9d55-4a3f1c1f6a10"
+          },
+          "template": {
+            "type": "string",
+            "description": "Email template",
+            "enum": [
+              "BACK_IN_STOCK",
+              "ORDER_SHIPPED",
+              "ORDER_DELIVERED",
+              "RETURN_UPDATED",
+              "PAYMENT_RECEIVED",
+              "PAYMENT_FAILED",
+              "SHIPMENT_OUT_FOR_DELIVERY",
+              "SHIPMENT_DELIVERY_FAILED",
+              "LOYALTY_POINTS_EARNED",
+              "GIFT_CARD_ISSUED"
+            ],
+            "example": "PAYMENT_RECEIVED"
+          },
+          "subject": {
+            "type": "string",
+            "description": "Rendered subject",
+            "example": "Payment received for order #42"
+          },
+          "status": {
+            "type": "string",
+            "description": "Delivery status",
+            "enum": [
+              "QUEUED",
+              "SENT",
+              "FAILED"
+            ],
+            "example": "SENT"
+          },
+          "recipientMasked": {
+            "type": "string",
+            "description": "Masked recipient email address",
+            "example": "j***@example.com"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Send attempts so far",
+            "example": 1
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the email was queued (UTC)",
+            "example": "2026-11-10T20:40:33Z"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last status change (UTC)",
+            "example": "2026-11-10T20:40:34Z"
+          },
+          "sentAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the transport accepted it"
+          },
+          "failureReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt failed",
+            "example": "Broker unavailable"
+          }
+        }
+      },
+      "PageDtoNotificationEmailDto": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotificationEmailDto"
+            }
+          },
+          "pageNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "totalElements": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalPages": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "EmailDto": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string",
+            "format": "email",
+            "description": "Email recipient",
+            "example": "user@example.com",
+            "minLength": 1
+          },
+          "subject": {
+            "type": "string",
+            "description": "Email subject",
+            "example": "Important message",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "message": {
+            "type": "string",
+            "description": "Email content",
+            "example": "Please read this message carefully",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional template identifier used by downstream consumers; may be null in local outbox payloads",
+            "enum": [
+              "BACK_IN_STOCK",
+              "ORDER_SHIPPED",
+              "ORDER_DELIVERED",
+              "RETURN_UPDATED",
+              "PAYMENT_RECEIVED",
+              "PAYMENT_FAILED",
+              "SHIPMENT_OUT_FOR_DELIVERY",
+              "SHIPMENT_DELIVERY_FAILED",
+              "LOYALTY_POINTS_EARNED",
+              "GIFT_CARD_ISSUED"
+            ]
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Template properties that help the consumer render the message"
+          }
+        },
+        "required": [
+          "message",
+          "subject",
+          "to"
+        ]
+      },
+      "StoredEmail": {
+        "type": "object",
+        "description": "An email captured by the local outbox instead of being sent to the JMS queue",
+        "properties": {
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was captured (UTC)"
+          },
+          "destination": {
+            "type": "string",
+            "description": "Queue it would have been sent to",
+            "example": "email"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/EmailDto",
+            "description": "The email, exactly as it would have been sent"
+          }
+        }
+      },
+      "PageDtoWebhookSubscriptionDto": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookSubscriptionDto"
+            }
+          },
+          "pageNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "totalElements": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalPages": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      }
+    },
+    "headers": {
+      "X-Request-Id": {
+        "description": "The request's correlation id: a valid incoming X-Request-Id (1-128 characters of [A-Za-z0-9._-]) or a generated one",
+        "schema": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "name": "bearerAuth",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  }
+}

@@ -1,0 +1,240 @@
+//! `/actuator/prometheus` in Micrometer's text format for the metrics dashboards and alerts read:
+//! `http_server_requests_seconds` (count, sum, max per route), the outbox gauge
+//! `notification_outbox_pending` (read from the tables on every scrape), the counter
+//! `notification_outbox_failed_total{kind}`, the rate-limit counters and process metrics.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Default)]
+struct Timer {
+    count: u64,
+    sum: f64,
+    max: f64,
+}
+
+type Tags = Vec<(&'static str, String)>;
+
+#[derive(Default)]
+pub struct Metrics {
+    http: Mutex<BTreeMap<Vec<(&'static str, String)>, Timer>>,
+    counters: Mutex<BTreeMap<(&'static str, Tags), f64>>,
+    started: Option<SystemTime>,
+}
+
+const COUNTER_HELP: &[(&str, &str)] = &[
+    (
+        "notification_outbox_failed_total",
+        "Outbox rows given up after their last attempt",
+    ),
+    ("security_rate_limit_allowed_total", ""),
+    ("security_rate_limit_blocked_total", ""),
+];
+
+impl Metrics {
+    pub fn new() -> Self {
+        Self {
+            started: Some(SystemTime::now()),
+            ..Self::default()
+        }
+    }
+
+    /// One finished HTTP request (Micrometer's `http.server.requests` tags).
+    pub fn record_request(&self, method: &str, uri: &str, status: u16, elapsed: Duration) {
+        let outcome = match status {
+            100..=199 => "INFORMATIONAL",
+            200..=299 => "SUCCESS",
+            300..=399 => "REDIRECTION",
+            400..=499 => "CLIENT_ERROR",
+            500..=599 => "SERVER_ERROR",
+            _ => "UNKNOWN",
+        };
+        let key = vec![
+            ("error", "none".to_string()),
+            ("exception", "none".to_string()),
+            ("method", method.to_string()),
+            ("outcome", outcome.to_string()),
+            ("status", status.to_string()),
+            ("uri", uri.to_string()),
+        ];
+        let seconds = elapsed.as_secs_f64();
+        let mut http = self
+            .http
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let timer = http.entry(key).or_default();
+        timer.count += 1;
+        timer.sum += seconds;
+        timer.max = timer.max.max(seconds);
+    }
+
+    pub fn increment(&self, name: &'static str, tags: Vec<(&'static str, String)>) {
+        let mut counters = self
+            .counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *counters.entry((name, tags)).or_default() += 1.0;
+    }
+
+    /// A webhook delivery or email given up after its last attempt.
+    pub fn given_up(&self, kind: &str) {
+        self.increment(
+            "notification_outbox_failed_total",
+            vec![("kind", kind.to_string())],
+        );
+    }
+
+    pub fn counter(&self, name: &'static str, tags: &[(&'static str, String)]) -> f64 {
+        let counters = self
+            .counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        counters
+            .get(&(name, tags.to_vec()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The scrape body; `pending` is the outbox gauge (NaN when the database cannot be read).
+    pub fn render(&self, pending: f64) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "# HELP notification_outbox_pending Webhook deliveries and emails waiting to be sent"
+        );
+        let _ = writeln!(out, "# TYPE notification_outbox_pending gauge");
+        let _ = writeln!(out, "notification_outbox_pending {}", number(pending));
+        {
+            let counters = self
+                .counters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (name, help) in COUNTER_HELP {
+                let series: Vec<_> = counters.iter().filter(|((n, _), _)| n == name).collect();
+                if series.is_empty() {
+                    continue;
+                }
+                let _ = writeln!(out, "# HELP {name} {help}");
+                let _ = writeln!(out, "# TYPE {name} counter");
+                for ((_, tags), value) in series {
+                    let _ = writeln!(out, "{name}{} {}", labels(tags), number(*value));
+                }
+            }
+        }
+        {
+            let http = self
+                .http
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !http.is_empty() {
+                let _ = writeln!(out, "# HELP http_server_requests_seconds  ");
+                let _ = writeln!(out, "# TYPE http_server_requests_seconds summary");
+                for (tags, timer) in http.iter() {
+                    let labels = labels(tags);
+                    let _ = writeln!(
+                        out,
+                        "http_server_requests_seconds_count{labels} {}",
+                        timer.count
+                    );
+                    let _ = writeln!(
+                        out,
+                        "http_server_requests_seconds_sum{labels} {}",
+                        timer.sum
+                    );
+                }
+                let _ = writeln!(out, "# HELP http_server_requests_seconds_max  ");
+                let _ = writeln!(out, "# TYPE http_server_requests_seconds_max gauge");
+                for (tags, timer) in http.iter() {
+                    let _ = writeln!(
+                        out,
+                        "http_server_requests_seconds_max{} {}",
+                        labels(tags),
+                        timer.max
+                    );
+                }
+            }
+        }
+        if let Some(started) = self.started {
+            let start = started.duration_since(UNIX_EPOCH).unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "# HELP process_start_time_seconds Start time of the process since unix epoch."
+            );
+            let _ = writeln!(out, "# TYPE process_start_time_seconds gauge");
+            let _ = writeln!(out, "process_start_time_seconds {}", start.as_secs_f64());
+            let _ = writeln!(
+                out,
+                "# HELP process_uptime_seconds The uptime of the Java virtual machine"
+            );
+            let _ = writeln!(out, "# TYPE process_uptime_seconds gauge");
+            let uptime = started.elapsed().unwrap_or_default();
+            let _ = writeln!(out, "process_uptime_seconds {}", uptime.as_secs_f64());
+        }
+        out
+    }
+}
+
+/// Micrometer writes whole numbers as `1.0` and NaN as `NaN`.
+fn number(value: f64) -> String {
+    if value.is_nan() {
+        "NaN".into()
+    } else if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.1}")
+    } else {
+        value.to_string()
+    }
+}
+
+fn labels(tags: &[(&'static str, String)]) -> String {
+    if tags.is_empty() {
+        return String::new();
+    }
+    let inner: Vec<String> = tags
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{key}=\"{}\"",
+                value
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
+            )
+        })
+        .collect();
+    format!("{{{}}}", inner.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_is_a_gauge_and_given_up_rows_are_counted_per_kind() {
+        let metrics = Metrics::new();
+        metrics.given_up("webhook");
+        metrics.given_up("webhook");
+        metrics.given_up("email");
+        let text = metrics.render(3.0);
+        assert!(text.contains("\nnotification_outbox_pending 3.0\n"));
+        assert!(text.contains("notification_outbox_failed_total{kind=\"webhook\"} 2.0"));
+        assert!(text.contains("notification_outbox_failed_total{kind=\"email\"} 1.0"));
+        assert!(
+            metrics
+                .render(f64::NAN)
+                .contains("notification_outbox_pending NaN")
+        );
+    }
+
+    #[test]
+    fn requests_are_timed_per_route_and_status() {
+        let metrics = Metrics::new();
+        metrics.record_request("GET", "/api/v1/webhooks", 200, Duration::from_millis(20));
+        metrics.record_request("GET", "/api/v1/webhooks", 200, Duration::from_millis(10));
+        let text = metrics.render(0.0);
+        assert!(text.contains(
+            "http_server_requests_seconds_count{error=\"none\",exception=\"none\",method=\"GET\",outcome=\"SUCCESS\",status=\"200\",uri=\"/api/v1/webhooks\"} 2"
+        ));
+    }
+}
