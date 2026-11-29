@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -44,6 +45,11 @@ KEEP = "--keep" in sys.argv
 ALLOWED = {
     "api-docs.yaml": "YAML layout differs (springdoc folds long lines); the content is the JSON document",
 }
+if MODE == "broker":
+    # Java 1.1.1's broker listener reads events with the default mapper and loses decimal scale
+    # (40.00 -> 40.0); Rust keeps the backend's bytes, as Java's feed mode and contract do.
+    for step in ("inbox-requests-after-events", "imported-inbox-requests", "deliveries-after-events"):
+        ALLOWED[step] = "Java broker mode writes 40.00 as 40.0 in webhook bodies; Rust keeps exact decimals"
 
 failures = []
 notes = []
@@ -109,6 +115,8 @@ TRACEPARENT_RE = re.compile(r"00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]")
 def normalise_text(text, tokens):
     for value, name in tokens.items():
         text = text.replace(value, name)
+    # Each container answers on its own published port.
+    text = re.sub(r"127\.0\.0\.1:1600[56]", "<host>", text)
     text = SIG_RE.sub("<signature>", text)
     text = TRACEPARENT_RE.sub("<traceparent>", text)
     text = SECRET_RE.sub("<secret>", text)
@@ -581,19 +589,67 @@ def compare_backend_requests():
         print(f"same backend request paths: {java_paths}")
 
 
+JOLOKIA = "http://127.0.0.1:16161/console/jolokia/"
+
+
+def jolokia(mbean, operation, *arguments):
+    body = json.dumps({"type": "exec", "mbean": mbean, "operation": operation, "arguments": list(arguments)}).encode()
+    req = urllib.request.Request(JOLOKIA, data=body, headers={
+        "Authorization": "Basic " + base64.b64encode(b"admin:admin").decode(),
+        "Origin": "http://localhost", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as response:
+        return json.loads(response.read())
+
+
+def queue_mbean(queue):
+    return (f'org.apache.activemq.artemis:address="{queue}",broker="0.0.0.0",component=addresses,'
+            f'queue="{queue}",routing-type="anycast",subcomponent=queues')
+
+
 def compare_email_queue():
+    """The email messages, browsed without consuming them, then delivered by the real consumer."""
+    seen = {}
     for name in SIDES:
-        output = sh(COMPOSE + ["exec", "-T", "activemq", "/var/lib/artemis-instance/bin/artemis", "consumer",
-                               "--user", "admin", "--password", "admin", "--protocol", "core",
-                               "--destination", f"queue://email.{name}", "--message-count", "10",
-                               "--receive-timeout", "3000", "--verbose"], env=ENV, check=False)
-        received = [line for line in output.splitlines() if "Received" in line and "{" in line]
-        print(f"{name} queue email.{name}: {len(received)} message(s)")
-        for line in received:
-            print(f"  {normalise_text(line.split('Received', 1)[1].strip(), {})}")
-        SIDES[name].vars["queue"] = [normalise_text(line.split("Received", 1)[1].strip(), {}) for line in received]
-    if SIDES["java"].vars["queue"] != SIDES["rust"].vars["queue"]:
+        messages = jolokia(queue_mbean(f"email.{name}"), "browse()").get("value", [])
+        summary = []
+        for message in messages:
+            properties = {k.replace("applicationProperties.", ""): v
+                          for k, v in (message.get("StringProperties") or {}).items() if "_AMQ_" not in k}
+            summary.append({"type": message.get("type"), "durable": message.get("durable"),
+                            "properties": properties, "has_timestamp": message.get("timestamp", 0) > 0,
+                            "text": normalise_text(message.get("text", ""), {})})
+        print(f"{name} queue email.{name}: {json.dumps(summary)[:900]}")
+        seen[name] = summary
+    if seen["java"] != seen["rust"]:
         failures.append("email queue messages differ")
+    sh(COMPOSE + ["--profile", "broker", "up", "-d", "consumer", "mailpit"], env=ENV)
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(
+                    JOLOKIA + "read/" + urllib.parse.quote(queue_mbean("email"), safe="") + "/ConsumerCount",
+                    headers={"Authorization": "Basic " + base64.b64encode(b"admin:admin").decode(),
+                             "Origin": "http://localhost"}), timeout=5) as response:
+                if json.loads(response.read()).get("value", 0) > 0:
+                    break
+        except (urllib.error.URLError, ValueError):
+            pass
+        time.sleep(2)
+    for name in SIDES:
+        jolokia(queue_mbean(f"email.{name}"), "moveMessages(java.lang.String,java.lang.String)", "", "email")
+    subjects = []
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:16025/api/v1/messages", timeout=3) as response:
+                subjects = [m["Subject"] for m in json.loads(response.read()).get("messages", [])]
+        except (urllib.error.URLError, ConnectionError):
+            subjects = []
+        if len(subjects) >= 4:
+            break
+        time.sleep(2)
+    print(f"Mailpit subjects: {sorted(subjects)}")
+    expected = sorted(["Payment received for order #101", "Order #101 has shipped"] * 2)
+    if sorted(subjects) != expected:
+        failures.append(f"Mailpit received {sorted(subjects)}, expected {expected}")
 
 
 def compare_metrics():

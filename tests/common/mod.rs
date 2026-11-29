@@ -7,7 +7,10 @@
 //! container `notification-rs-test-postgres` on 127.0.0.1:16543 that the tests start when it is not
 //! running and leave running for the next run (`docker rm -f notification-rs-test-postgres`).
 
-#![allow(dead_code, reason = "each test binary uses a different part of the support code")]
+#![allow(
+    dead_code,
+    reason = "each test binary uses a different part of the support code"
+)]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -38,8 +41,7 @@ use tower::ServiceExt;
 pub const KID: &str = "test-key";
 const CONTAINER: &str = "notification-rs-test-postgres";
 const PORT: u16 = 16543;
-const IMAGE: &str =
-    "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+const IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
 
 fn server_url() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
@@ -52,12 +54,26 @@ fn server_url() -> &'static str {
             .output()
             .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true");
         if !running {
-            let _ = Command::new("docker").args(["rm", "-f", CONTAINER]).output();
+            let _ = Command::new("docker")
+                .args(["rm", "-f", CONTAINER])
+                .output();
             let status = Command::new("docker")
                 .args([
-                    "run", "-d", "--name", CONTAINER, "-p", &format!("127.0.0.1:{PORT}:5432"),
-                    "-e", "POSTGRES_PASSWORD=postgres", "--tmpfs", "/var/lib/postgresql/data",
-                    IMAGE, "-c", "max_connections=500", "-c", "fsync=off",
+                    "run",
+                    "-d",
+                    "--name",
+                    CONTAINER,
+                    "-p",
+                    &format!("127.0.0.1:{PORT}:5432"),
+                    "-e",
+                    "POSTGRES_PASSWORD=postgres",
+                    "--tmpfs",
+                    "/var/lib/postgresql/data",
+                    IMAGE,
+                    "-c",
+                    "max_connections=500",
+                    "-c",
+                    "fsync=off",
                 ])
                 .status()
                 .expect("docker is needed for the integration tests");
@@ -104,7 +120,11 @@ pub fn keys() -> &'static Keys {
         let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("RSA key");
         let der = private.to_pkcs1_der().expect("DER");
         let public = private.to_public_key();
-        let jwk = notification_service_rs::auth::rsa_jwk(KID, &public.n().to_bytes_be(), &public.e().to_bytes_be());
+        let jwk = notification_service_rs::auth::rsa_jwk(
+            KID,
+            &public.n().to_bytes_be(),
+            &public.e().to_bytes_be(),
+        );
         Keys {
             encoding: EncodingKey::from_rsa_der(der.as_bytes()),
             jwk,
@@ -114,7 +134,11 @@ pub fn keys() -> &'static Keys {
 
 /// A backend access token: `sub` and `auth: [{authority}]`, valid for ten minutes.
 pub fn token(username: &str, role: &str) -> String {
-    token_with(json!({"sub": username, "auth": [{"authority": role}]}), KID, 600)
+    token_with(
+        json!({"sub": username, "auth": [{"authority": role}]}),
+        KID,
+        600,
+    )
 }
 
 pub fn token_with(claims: Value, kid: &str, expires_in: i64) -> String {
@@ -182,7 +206,12 @@ impl FakeBackend {
 fn record(state: &BackendState, path: String, headers: &HeaderMap) {
     let map = headers
         .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or_default().to_string()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_string(),
+                v.to_str().unwrap_or_default().to_string(),
+            )
+        })
         .collect();
     state.requests.lock().unwrap().push((path, map));
 }
@@ -202,7 +231,11 @@ async fn export(State(state): State<Arc<BackendState>>, headers: HeaderMap) -> R
     record(&state, "/internal/v1/webhooks/export".into(), &headers);
     match state.export.lock().unwrap().clone() {
         Some(body) => ([("content-type", "application/json")], body).into_response(),
-        None => (StatusCode::NOT_FOUND, axum::Json(json!({"message": "Not found"}))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"message": "Not found"})),
+        )
+            .into_response(),
     }
 }
 
@@ -222,11 +255,13 @@ async fn events(
         return StatusCode::from_u16(status).unwrap().into_response();
     }
     let after: i64 = query.get("after").and_then(|a| a.parse().ok()).unwrap_or(0);
-    let limit: usize = query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100);
+    let limit: usize = query
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(100);
     let types: Vec<String> = query
         .get("types")
-        .map(|t| t.split(',').map(str::to_string).collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |t| t.split(',').map(str::to_string).collect());
     let events = state.events.lock().unwrap().clone();
     let later: Vec<_> = events.iter().filter(|(seq, _, _)| *seq > after).collect();
     let matching: Vec<_> = later.iter().filter(|(_, t, _)| types.contains(t)).collect();
@@ -238,16 +273,22 @@ async fn events(
     };
     let body = format!(
         r#"{{"events":[{}],"nextCursor":{next},"hasMore":{}}}"#,
-        page.iter().map(|e| e.2.as_str()).collect::<Vec<_>>().join(","),
+        page.iter()
+            .map(|e| e.2.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
         matching.len() > limit
     );
     ([("content-type", "application/json")], body).into_response()
 }
 
+/// One request a [`Receiver`] got: target, headers, body.
+pub type Received = (String, HashMap<String, String>, String);
+
 /// A local webhook receiver that records every request and answers with a configurable status.
 pub struct Receiver {
     pub port: u16,
-    pub requests: Arc<Mutex<Vec<(String, HashMap<String, String>, String)>>>,
+    pub requests: Arc<Mutex<Vec<Received>>>,
     pub status: Arc<Mutex<u16>>,
     pub delay: Arc<Mutex<Duration>>,
     pub location: Arc<Mutex<Option<String>>>,
@@ -259,14 +300,24 @@ impl Receiver {
         let status = Arc::new(Mutex::new(200u16));
         let delay = Arc::new(Mutex::new(Duration::ZERO));
         let location: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let shared = (requests.clone(), status.clone(), delay.clone(), location.clone());
+        let shared = (
+            requests.clone(),
+            status.clone(),
+            delay.clone(),
+            location.clone(),
+        );
         let router = Router::new().fallback(any(
             move |headers: HeaderMap, uri: axum::http::Uri, body: Bytes| {
                 let (requests, status, delay, location) = shared.clone();
                 async move {
                     let map = headers
                         .iter()
-                        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or_default().to_string()))
+                        .map(|(k, v)| {
+                            (
+                                k.as_str().to_string(),
+                                v.to_str().unwrap_or_default().to_string(),
+                            )
+                        })
                         .collect();
                     requests.lock().unwrap().push((
                         uri.to_string(),
@@ -278,7 +329,9 @@ impl Receiver {
                     let code = *status.lock().unwrap();
                     let mut response = (StatusCode::from_u16(code).unwrap(), "ok").into_response();
                     if let Some(target) = location.lock().unwrap().clone() {
-                        response.headers_mut().insert("location", target.parse().unwrap());
+                        response
+                            .headers_mut()
+                            .insert("location", target.parse().unwrap());
                     }
                     response
                 }
@@ -322,7 +375,10 @@ pub fn base_settings(backend: &str, server: &str, database: &str) -> HashMap<Str
     let (credentials, host) = without_scheme.split_once('@').unwrap();
     let (user, password) = credentials.split_once(':').unwrap();
     [
-        ("SPRING_DATASOURCE_URL", format!("jdbc:postgresql://{host}/{database}?currentSchema=notification")),
+        (
+            "SPRING_DATASOURCE_URL",
+            format!("jdbc:postgresql://{host}/{database}?currentSchema=notification"),
+        ),
         ("SPRING_DATASOURCE_USERNAME", user.to_string()),
         ("SPRING_DATASOURCE_PASSWORD", password.to_string()),
         ("BACKEND_BASE_URL", backend.to_string()),
@@ -367,8 +423,12 @@ impl TestApp {
             sender: None,
             key_source: None,
         };
-        let app = App::build(config, options, notification_service_rs::telemetry::Spans::default())
-            .expect("app");
+        let app = App::build(
+            config,
+            options,
+            notification_service_rs::telemetry::Spans::default(),
+        )
+        .expect("app");
         let router = app.router();
         Self {
             app,
@@ -413,7 +473,8 @@ impl TestApp {
         let value = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         (status, headers, value)
     }
@@ -430,7 +491,10 @@ impl TestApp {
 
     /// Creates an inbox and a subscription to it; returns (subscription id, secret, inbox token).
     pub async fn inbox_subscription(&self, token: &str, events: &[&str]) -> (i64, String, String) {
-        let (status, inbox) = self.call("POST", "/api/v1/webhook-inboxes", Some(token), None).await.clone_pair();
+        let (status, inbox) = self
+            .call("POST", "/api/v1/webhook-inboxes", Some(token), None)
+            .await
+            .clone_pair();
         assert_eq!(status, StatusCode::CREATED, "{inbox}");
         let inbox_token = inbox["token"].as_str().unwrap().to_string();
         let (status, subscription) = self
@@ -461,7 +525,16 @@ impl Pair for (StatusCode, HeaderMap, Value) {
 
 /// A feed event as the backend writes it (raw text, decimals kept).
 pub fn feed_event(sequence: i64, event_type: &str, username: &str, data: &str) -> String {
-    feed_event_with(sequence, &uuid::Uuid::new_v4().to_string(), event_type, username, data, None, None, None)
+    feed_event_with(
+        sequence,
+        &uuid::Uuid::new_v4().to_string(),
+        event_type,
+        username,
+        data,
+        None,
+        None,
+        None,
+    )
 }
 
 #[expect(clippy::too_many_arguments, reason = "every field of a feed event")]

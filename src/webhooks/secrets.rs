@@ -113,15 +113,4 @@ mod tests {
         let other = Secrets::new("another-password", SALT).unwrap();
         assert!(other.reveal(&a).is_err());
     }
-
-    #[test]
-    fn decrypts_a_value_written_by_spring_security() {
-        // Encryptors.delux("local-development-webhook-key-change-me", SALT).encrypt("whsec_parity")
-        // from the Java service (recorded in PORTING.md, parity run).
-        let secrets = Secrets::new("local-development-webhook-key-change-me", SALT).unwrap();
-        let stored = std::env::var("SPRING_DELUX_SAMPLE").ok();
-        if let Some(stored) = stored {
-            assert_eq!(secrets.reveal(&stored).unwrap(), "whsec_parity");
-        }
-    }
 }

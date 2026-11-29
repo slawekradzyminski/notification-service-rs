@@ -13,7 +13,7 @@ use fe2o3_amqp::session::SessionHandle;
 use fe2o3_amqp::types::messaging::{
     ApplicationProperties, Header, Message, Outcome, Properties, Target,
 };
-use fe2o3_amqp::types::primitives::{Array, Symbol};
+use fe2o3_amqp::types::primitives::{Array, Symbol, Timestamp};
 use fe2o3_amqp::{Connection, Sender, Session};
 use tokio::sync::Mutex;
 
@@ -93,8 +93,13 @@ impl EmailProducer {
                 ..Header::default()
             })
             .properties(
+                // A message id and creation time, so JMS consumers see a JMSMessageID and a
+                // JMSTimestamp as with the Java producer.
                 Properties::builder()
                     .message_id(format!("ID:{}", uuid::Uuid::new_v4()))
+                    .creation_time(Timestamp::from_milliseconds(
+                        chrono::Utc::now().timestamp_millis(),
+                    ))
                     .build(),
             )
             .application_properties(

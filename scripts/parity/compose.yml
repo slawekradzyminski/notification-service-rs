@@ -52,6 +52,22 @@ services:
     volumes: ["${COMMERCE_EVENTS_PROPERTIES:?}:/var/lib/artemis-config/commerce-events.properties:ro"]
     ports: ["127.0.0.1:16161:8161", "127.0.0.1:16616:61616"]
     healthcheck: { test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/61616"], interval: 2s, retries: 60 }
+  # The stack's JMS email consumer and Mailpit: emails moved to the queue `email` must arrive.
+  consumer:
+    image: slawekradzyminski/consumer:3.6.0@sha256:6975c932304eaba294b5cba87b14e3d8722ed6e6029031c0455524e0307b8775
+    profiles: ["broker"]
+    environment:
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: "1025"
+      SPRING_ARTEMIS_BROKER_URL: tcp://activemq:61616
+      SPRING_ARTEMIS_USER: admin
+      SPRING_ARTEMIS_PASSWORD: admin
+    depends_on: { activemq: { condition: service_healthy } }
+  mailpit:
+    image: axllent/mailpit:v1.30.0@sha256:0059ef81e492a7192af3816281eed6859eb078bd7bdc58b76757c13e10e53a7d
+    profiles: ["broker"]
+    environment: { MP_DISABLE_VERSION_CHECK: "true" }
+    ports: ["127.0.0.1:16025:8025"]
   java:
     <<: *service
     image: ${JAVA_IMAGE:?}
