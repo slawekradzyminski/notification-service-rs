@@ -10,12 +10,15 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
 use crate::webhooks::address_rules;
 
 pub const MAX_URL_LENGTH: usize = 2048;
+/// Longest wait for a DNS answer; a delivery is also bounded by its own attempt deadline.
+pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const BLOCKED_SUFFIXES: &[&str] = &[".localhost", ".local", ".internal"];
 
 /// A vetted target: connect to `addresses` and present `host` as Host and TLS SNI.
@@ -56,6 +59,7 @@ impl Resolver for SystemResolver {
 #[derive(Default)]
 pub struct StubResolver {
     answers: Mutex<HashMap<String, Vec<Vec<IpAddr>>>>,
+    hanging: Mutex<Vec<String>>,
 }
 
 impl StubResolver {
@@ -74,6 +78,18 @@ impl StubResolver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(host.to_string(), parsed);
+        self.hanging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|h| h != host);
+    }
+
+    /// Lookups of `host` never answer from now on (until it is registered again).
+    pub fn hang(&self, host: &str) {
+        self.hanging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(host.to_string());
     }
 }
 
@@ -82,6 +98,15 @@ impl Resolver for StubResolver {
         Box::pin(async move {
             if let Ok(literal) = host.parse::<IpAddr>() {
                 return vec![literal];
+            }
+            let hangs = self
+                .hanging
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|h| h == host);
+            if hangs {
+                return std::future::pending().await;
             }
             let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
             match answers.get_mut(host) {
@@ -98,6 +123,30 @@ pub struct UrlPolicy {
     allowed_ports: Vec<u16>,
     resolver: Arc<dyn Resolver>,
     allow_loopback: bool,
+    resolve_timeout: Duration,
+}
+
+/// Why a URL must not be called.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Rejection {
+    /// A rule refuses the URL; the message is safe to show to its owner.
+    #[error("{0}")]
+    Blocked(String),
+    /// The DNS lookup did not answer in time: transient, so a delivery is retried.
+    #[error("Host {0} cannot be resolved (DNS lookup timed out)")]
+    ResolveTimedOut(String),
+}
+
+impl From<String> for Rejection {
+    fn from(reason: String) -> Self {
+        Self::Blocked(reason)
+    }
+}
+
+impl From<&str> for Rejection {
+    fn from(reason: &str) -> Self {
+        Self::Blocked(reason.to_string())
+    }
 }
 
 /// The parts of a hierarchical URI, as `java.net.URI` reports them.
@@ -119,6 +168,16 @@ impl UrlPolicy {
             allowed_ports,
             resolver,
             allow_loopback: false,
+            resolve_timeout: RESOLVE_TIMEOUT,
+        }
+    }
+
+    /// Replaces [`RESOLVE_TIMEOUT`] (tests).
+    #[must_use]
+    pub fn with_resolve_timeout(self, resolve_timeout: Duration) -> Self {
+        Self {
+            resolve_timeout,
+            ..self
         }
     }
 
@@ -139,11 +198,23 @@ impl UrlPolicy {
     ///
     /// Why the URL must not be called; the message is safe to show to its owner.
     pub async fn check(&self, url: &str) -> Result<Target, String> {
+        self.vet(url)
+            .await
+            .map_err(|rejection| rejection.to_string())
+    }
+
+    /// [`check`](Self::check) that tells a refused URL from a DNS lookup that timed out. The
+    /// host is resolved once, here; the returned [`Target`] pins the vetted addresses.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::Blocked`] or [`Rejection::ResolveTimedOut`].
+    pub async fn vet(&self, url: &str) -> Result<Target, Rejection> {
         if url.trim().is_empty() {
             return Err("URL is required".into());
         }
         if url.encode_utf16().count() > MAX_URL_LENGTH {
-            return Err(format!("URL must be at most {MAX_URL_LENGTH} characters"));
+            return Err(format!("URL must be at most {MAX_URL_LENGTH} characters").into());
         }
         let uri = parse(url.trim())?;
         let scheme = uri.scheme.to_ascii_lowercase();
@@ -159,13 +230,17 @@ impl UrlPolicy {
         let host = host(&uri)?;
         let https = scheme == "https";
         let port = uri.port.unwrap_or(if https { 443 } else { 80 });
-        let addresses = self.resolver.resolve(&host).await;
+        let Ok(addresses) =
+            tokio::time::timeout(self.resolve_timeout, self.resolver.resolve(&host)).await
+        else {
+            return Err(Rejection::ResolveTimedOut(host));
+        };
         if addresses.is_empty() {
-            return Err(format!("Host {host} cannot be resolved"));
+            return Err(format!("Host {host} cannot be resolved").into());
         }
         let loopback_only = self.allow_loopback && addresses.iter().all(IpAddr::is_loopback);
         if !loopback_only && port != 80 && port != 443 && !self.allowed_ports.contains(&port) {
-            return Err(format!("URL port {port} is not allowed; use 80 or 443"));
+            return Err(format!("URL port {port} is not allowed; use 80 or 443").into());
         }
         for address in &addresses {
             if self.allow_loopback && address.is_loopback() {
@@ -174,7 +249,8 @@ impl UrlPolicy {
             if let Some(reason) = address_rules::blocked_reason(*address) {
                 return Err(format!(
                     "Host {host} resolves to {reason}; webhooks can only call public addresses"
-                ));
+                )
+                .into());
             }
         }
         let request_target = format!(
@@ -366,6 +442,26 @@ mod tests {
         let dns = Arc::new(StubResolver::default());
         dns.register("hooks.example.com", &["93.184.215.14"]);
         (UrlPolicy::new(true, Vec::new(), dns.clone()), dns)
+    }
+
+    #[tokio::test]
+    async fn a_dns_lookup_that_does_not_answer_times_out() {
+        let (policy, dns) = policy();
+        let policy = policy.with_resolve_timeout(Duration::from_millis(20));
+        dns.hang("hooks.example.com");
+        assert_eq!(
+            policy.vet("https://hooks.example.com/").await,
+            Err(Rejection::ResolveTimedOut("hooks.example.com".into()))
+        );
+        assert_eq!(
+            policy
+                .check("https://hooks.example.com/")
+                .await
+                .unwrap_err(),
+            "Host hooks.example.com cannot be resolved (DNS lookup timed out)"
+        );
+        dns.register("hooks.example.com", &["93.184.215.14"]);
+        assert!(policy.vet("https://hooks.example.com/").await.is_ok());
     }
 
     #[tokio::test]

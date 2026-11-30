@@ -249,6 +249,32 @@ async fn a_secret_that_does_not_decrypt_backs_off_instead_of_blocking_the_retry_
 }
 
 #[tokio::test]
+async fn a_dns_lookup_that_hangs_counts_against_the_attempt_timeout_and_is_retried() {
+    let app = TestApp::start_with(&[("WEBHOOKS_TIMEOUT", "300ms")]).await;
+    let receiver = Receiver::start().await;
+    let (id, _) = http_subscription(&app, "client", receiver.port, &["order.created"]).await;
+    app.dns.hang("hooks.example.com");
+    app.backend
+        .publish(&feed_event(1, "order.created", "client", "{}"));
+    let started = std::time::Instant::now();
+    app.app.events.poll().await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    let first = &deliveries(&app, "client", id).await[0];
+    assert_eq!(
+        (first["status"].clone(), first["lastError"].clone()),
+        (json!("PENDING"), json!("Timed out after 300 ms"))
+    );
+    app.dns.register("hooks.example.com", &["127.0.0.1"]);
+    app.clock.advance(chrono::Duration::minutes(2));
+    assert_eq!(app.app.state.webhooks.retry_due().await, 1);
+    assert_eq!(
+        deliveries(&app, "client", id).await[0]["status"],
+        json!("DELIVERED")
+    );
+    assert_eq!(receiver.received().len(), 1);
+}
+
+#[tokio::test]
 async fn twenty_consecutive_failures_disable_the_subscription() {
     let app = TestApp::start_with(&[("WEBHOOKS_MAX_ATTEMPTS", "1")]).await;
     let receiver = Receiver::start().await;

@@ -31,7 +31,7 @@ use delivery_log::{Attempt, Outcome};
 use http_sender::{HttpSender, SendError};
 use model::{Delivery, inbox_token};
 use secrets::Secrets;
-use url_policy::UrlPolicy;
+use url_policy::{Rejection, UrlPolicy};
 
 pub const USER_AGENT: &str = "AwesomeTesting-Webhooks/1.0";
 const QUEUE_CAPACITY: usize = 200;
@@ -187,10 +187,21 @@ impl Webhooks {
     }
 
     /// Signs the stored body, checks the target again and posts it to the vetted address (or
-    /// stores it in a built-in inbox).
+    /// stores it in a built-in inbox). The DNS lookup, connect, request and response head share
+    /// one deadline of `WEBHOOKS_TIMEOUT`, well inside the claim's lease (twice the timeout plus
+    /// 30 s), so a lease never expires while its attempt can still send.
     pub async fn send(&self, attempt: &Attempt) -> Outcome {
         let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + self.config.timeout;
         let elapsed = || i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let timed_out = || {
+            Outcome::failed(
+                None,
+                format!("Timed out after {} ms", self.config.timeout.as_millis()),
+                None,
+                elapsed(),
+            )
+        };
         let headers = self.headers(attempt);
         if let Some(token) = inbox_token(&attempt.url) {
             return match self
@@ -204,13 +215,25 @@ impl Webhooks {
                 }
             };
         }
-        let target = match self.policy.check(&attempt.url).await {
-            Ok(target) => target,
-            Err(reason) => return Outcome::rejected(format!("Blocked: {reason}"), elapsed()),
+        let target = match tokio::time::timeout_at(deadline, self.policy.vet(&attempt.url)).await {
+            Err(_) => return timed_out(),
+            Ok(Ok(target)) => target,
+            Ok(Err(Rejection::Blocked(reason))) => {
+                return Outcome::rejected(format!("Blocked: {reason}"), elapsed());
+            }
+            Ok(Err(timeout @ Rejection::ResolveTimedOut(_))) => {
+                return Outcome::failed(
+                    None,
+                    format!("Request failed: {timeout}"),
+                    None,
+                    elapsed(),
+                );
+            }
         };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         match self
             .sender
-            .post(&target, &headers, &attempt.payload, self.config.timeout)
+            .post(&target, &headers, &attempt.payload, remaining)
             .await
         {
             Ok(response) => {
@@ -226,12 +249,7 @@ impl Webhooks {
                     Outcome::failed(Some(response.status), error, Some(&response.body), duration)
                 }
             }
-            Err(SendError::Timeout) => Outcome::failed(
-                None,
-                format!("Timed out after {} ms", self.config.timeout.as_millis()),
-                None,
-                elapsed(),
-            ),
+            Err(SendError::Timeout) => timed_out(),
             Err(SendError::Failed(cause)) => {
                 Outcome::failed(None, format!("Request failed: {cause}"), None, elapsed())
             }
