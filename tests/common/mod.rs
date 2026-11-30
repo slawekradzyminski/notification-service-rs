@@ -3,9 +3,10 @@
 //! minting and a [`TestApp`] that drives the router in-process, as the Java flow tests did with
 //! `FakeBackend`, a `MutableClock`, stub DNS and a local receiver.
 //!
-//! PostgreSQL: `NOTIFICATION_TEST_DATABASE_URL` (a `postgres://user:pass@host:port` server URL) or a
-//! container `notification-rs-test-postgres` on 127.0.0.1:16543 that the tests start when it is not
-//! running and leave running for the next run (`docker rm -f notification-rs-test-postgres`).
+//! PostgreSQL: `TEST_DATABASE_URL` (a `postgres://user:pass@host:port` server URL; the older
+//! `NOTIFICATION_TEST_DATABASE_URL` still works), or else a throwaway container of the production
+//! image on a random 127.0.0.1 port, removed when the test process exits. Without Docker the
+//! database tests fail when `CI` is set and are skipped (with a `SKIPPED:` line) locally.
 
 #![allow(
     dead_code,
@@ -13,6 +14,7 @@
 )]
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,56 +41,99 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 pub const KID: &str = "test-key";
-const CONTAINER: &str = "notification-rs-test-postgres";
-const PORT: u16 = 16543;
 const IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
 
-fn server_url() -> &'static str {
-    static URL: OnceLock<String> = OnceLock::new();
+/// The PostgreSQL server URL, or `None` when the database tests are skipped.
+fn server_url() -> Option<&'static str> {
+    static URL: OnceLock<Option<String>> = OnceLock::new();
     URL.get_or_init(|| {
-        if let Ok(url) = std::env::var("NOTIFICATION_TEST_DATABASE_URL") {
-            return url;
+        for variable in ["TEST_DATABASE_URL", "NOTIFICATION_TEST_DATABASE_URL"] {
+            if let Ok(url) = std::env::var(variable) {
+                return Some(url);
+            }
         }
-        let running = Command::new("docker")
-            .args(["inspect", "-f", "{{.State.Running}}", CONTAINER])
+        let docker = Command::new("docker")
+            .args(["info", "--format", "{{.ServerVersion}}"])
             .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true");
-        if !running {
-            let _ = Command::new("docker")
-                .args(["rm", "-f", CONTAINER])
-                .output();
-            let status = Command::new("docker")
-                .args([
-                    "run",
-                    "-d",
-                    "--name",
-                    CONTAINER,
-                    "-p",
-                    &format!("127.0.0.1:{PORT}:5432"),
-                    "-e",
-                    "POSTGRES_PASSWORD=postgres",
-                    "--tmpfs",
-                    "/var/lib/postgresql/data",
-                    IMAGE,
-                    "-c",
-                    "max_connections=500",
-                    "-c",
-                    "fsync=off",
-                ])
-                .status()
-                .expect("docker is needed for the integration tests");
-            assert!(status.success(), "cannot start {CONTAINER}");
+            .is_ok_and(|out| out.status.success());
+        if !docker {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "Docker is not available and TEST_DATABASE_URL is not set: \
+                 the integration tests need PostgreSQL in CI"
+            );
+            // Written to the real stderr: the test harness would swallow `eprintln!`.
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED: database tests (Docker is not available and TEST_DATABASE_URL is not set)"
+            );
+            return None;
         }
-        format!("postgres://postgres:postgres@127.0.0.1:{PORT}")
+        Some(start_container())
     })
+    .as_deref()
 }
 
-/// A new, empty database on the test server.
-pub async fn fresh_database() -> (String, String) {
-    let server = server_url();
+/// A PostgreSQL container on a random local port, removed once this test process is gone.
+fn start_container() -> String {
+    let name = format!(
+        "notification-rs-test-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let started = Command::new("docker")
+        .args([
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-p",
+            "127.0.0.1::5432",
+        ])
+        .args(["-e", "POSTGRES_PASSWORD=postgres"])
+        .args(["--tmpfs", "/var/lib/postgresql/data", IMAGE])
+        .args(["-c", "max_connections=500", "-c", "fsync=off"])
+        .output()
+        .expect("docker run");
+    assert!(
+        started.status.success(),
+        "cannot start {name}: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    // Removes the container once this process is gone, however the tests end.
+    #[expect(
+        clippy::zombie_processes,
+        reason = "the watcher outlives this process on purpose"
+    )]
+    Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "while kill -0 {} 2>/dev/null; do sleep 1; done; docker rm -f {name} >/dev/null 2>&1",
+            std::process::id()
+        ))
+        .spawn()
+        .expect("container watcher");
+    let mapping = Command::new("docker")
+        .args(["port", &name, "5432/tcp"])
+        .output()
+        .expect("docker port");
+    let mapping = String::from_utf8_lossy(&mapping.stdout);
+    let port: u16 = mapping
+        .lines()
+        .next()
+        .and_then(|line| line.rsplit(':').next())
+        .and_then(|port| port.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no port mapping for {name}: {mapping:?}"));
+    format!("postgres://postgres:postgres@127.0.0.1:{port}")
+}
+
+/// A new, empty database on the test server, or `None` when the database tests are skipped.
+pub async fn fresh_database() -> Option<(String, String)> {
+    let server = server_url()?;
     let name = format!("t_{}", uuid::Uuid::new_v4().simple());
     let mut last = None;
-    for _ in 0..60 {
+    for _ in 0..120 {
         match sqlx::PgPool::connect(&format!("{server}/postgres")).await {
             Ok(pool) => {
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
@@ -96,7 +141,7 @@ pub async fn fresh_database() -> (String, String) {
                     .await
                     .expect("create test database");
                 pool.close().await;
-                return (server.to_string(), name);
+                return Some((server.to_string(), name));
             }
             Err(error) => {
                 last = Some(error);
@@ -398,14 +443,15 @@ pub fn base_settings(backend: &str, server: &str, database: &str) -> HashMap<Str
 }
 
 impl TestApp {
-    pub async fn start() -> Self {
+    /// `None` when the database tests are skipped (no Docker outside CI).
+    pub async fn start() -> Option<Self> {
         Self::start_with(&[]).await
     }
 
     /// A migrated service on a fresh database; `overrides` replace settings.
-    pub async fn start_with(overrides: &[(&str, &str)]) -> Self {
+    pub async fn start_with(overrides: &[(&str, &str)]) -> Option<Self> {
+        let (server, database) = fresh_database().await?;
         let backend = FakeBackend::start().await;
-        let (server, database) = fresh_database().await;
         let mut settings = base_settings(&backend.url, &server, &database);
         for (key, value) in overrides {
             settings.insert((*key).to_string(), (*value).to_string());
@@ -430,14 +476,14 @@ impl TestApp {
         )
         .expect("app");
         let router = app.router();
-        Self {
+        Some(Self {
             app,
             router,
             backend,
             clock,
             dns,
             database,
-        }
+        })
     }
 
     pub fn pool(&self) -> &sqlx::PgPool {

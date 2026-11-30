@@ -11,7 +11,9 @@ const PUBLIC_URL: &str = "https://public.example.com/hooks/shop";
 
 #[tokio::test]
 async fn create_returns_the_secret_once_and_stores_it_encrypted() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (status, created) = app
         .post(
@@ -65,7 +67,9 @@ async fn create_returns_the_secret_once_and_stores_it_encrypted() {
 
 #[tokio::test]
 async fn endpoints_require_authentication() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     for (method, path) in [
         ("GET", "/api/v1/webhooks"),
         ("POST", "/api/v1/webhooks"),
@@ -91,7 +95,9 @@ async fn endpoints_require_authentication() {
 
 #[tokio::test]
 async fn lists_event_types() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let (status, types) = app
         .get(
             "/api/v1/webhooks/event-types",
@@ -108,7 +114,9 @@ async fn lists_event_types() {
 
 #[tokio::test]
 async fn rejects_invalid_bodies() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (status, blank) = app
         .post(
@@ -140,7 +148,9 @@ async fn rejects_invalid_bodies() {
 
 #[tokio::test]
 async fn rejects_unsafe_targets_with_a_clear_message() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     for (url, message) in [
         (
@@ -178,7 +188,9 @@ async fn rejects_unsafe_targets_with_a_clear_message() {
 
 #[tokio::test]
 async fn limits_subscriptions_per_user() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     for _ in 0..5 {
         let (status, _) = app
@@ -206,7 +218,9 @@ async fn limits_subscriptions_per_user() {
 
 #[tokio::test]
 async fn owners_update_rotate_and_delete() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (_, created) = app
         .post(
@@ -248,7 +262,9 @@ async fn owners_update_rotate_and_delete() {
 
 #[tokio::test]
 async fn updates_are_validated_like_creates() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (_, created) = app
         .post(
@@ -280,7 +296,9 @@ async fn updates_are_validated_like_creates() {
 
 #[tokio::test]
 async fn other_users_get_forbidden_and_unknown_ids_not_found() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let (_, created) = app
         .post(
             "/api/v1/webhooks",
@@ -309,7 +327,9 @@ async fn other_users_get_forbidden_and_unknown_ids_not_found() {
 
 #[tokio::test]
 async fn disabled_subscriptions_cannot_be_pinged_until_reenabled() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (id, _, inbox) = app.inbox_subscription(&client, &["webhook.ping"]).await;
     let path = format!("/api/v1/webhooks/{id}");
@@ -332,7 +352,9 @@ async fn disabled_subscriptions_cannot_be_pinged_until_reenabled() {
 
 #[tokio::test]
 async fn admins_list_every_subscription_and_clients_are_forbidden() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     for user in ["alice", "bob"] {
         app.post(
             "/api/v1/webhooks",
@@ -371,7 +393,9 @@ async fn admins_list_every_subscription_and_clients_are_forbidden() {
 
 #[tokio::test]
 async fn lists_show_only_own_subscriptions_and_new_ones_have_no_deliveries() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let alice = token("alice", "ROLE_CLIENT");
     let (_, created) = app
         .post(
@@ -401,7 +425,9 @@ async fn lists_show_only_own_subscriptions_and_new_ones_have_no_deliveries() {
 
 #[tokio::test]
 async fn unknown_routes_and_methods_answer_in_the_api_shape() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (status, _, body) = app
         .call("GET", "/api/v1/nothing", Some(&client), None)
@@ -426,7 +452,9 @@ async fn unknown_routes_and_methods_answer_in_the_api_shape() {
 
 #[tokio::test]
 async fn request_metrics_label_routes_and_standard_methods_only() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     for method in ["FOO", "BREW", "PROPFIND"] {
         app.call(method, "/api/v1/webhooks/12/random-path-abc", None, None)

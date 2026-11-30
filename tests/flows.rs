@@ -38,7 +38,9 @@ async fn deliveries(app: &TestApp, user: &str, id: i64) -> Vec<Value> {
 
 #[tokio::test]
 async fn feed_events_fan_out_to_subscribers_of_their_types_signed_and_correlated() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     let (id, secret) = http_subscription(&app, "client", receiver.port, &["order.created"]).await;
     http_subscription(&app, "client", receiver.port, &["order.paid"]).await;
@@ -87,7 +89,9 @@ async fn feed_events_fan_out_to_subscribers_of_their_types_signed_and_correlated
 
 #[tokio::test]
 async fn a_redelivered_feed_event_creates_no_second_delivery() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     let (id, _) = http_subscription(
         &app,
@@ -119,7 +123,9 @@ async fn a_redelivered_feed_event_creates_no_second_delivery() {
 
 #[tokio::test]
 async fn failed_deliveries_back_off_then_fail_for_good_after_eight_attempts() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     receiver.set_status(500);
     let (id, _) = http_subscription(&app, "client", receiver.port, &["order.created"]).await;
@@ -152,7 +158,9 @@ async fn failed_deliveries_back_off_then_fail_for_good_after_eight_attempts() {
 
 #[tokio::test]
 async fn a_retry_that_arrives_resets_the_failure_counter() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     receiver.set_status(503);
     let (id, _) = http_subscription(&app, "client", receiver.port, &["order.paid"]).await;
@@ -178,7 +186,9 @@ async fn a_retry_that_arrives_resets_the_failure_counter() {
 
 #[tokio::test]
 async fn a_secret_that_does_not_decrypt_backs_off_instead_of_blocking_the_retry_queue() {
-    let app = TestApp::start_with(&[("WEBHOOKS_RETRY_BATCH_SIZE", "1")]).await;
+    let Some(app) = TestApp::start_with(&[("WEBHOOKS_RETRY_BATCH_SIZE", "1")]).await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     let (broken, _) = http_subscription(&app, "client", receiver.port, &["order.created"]).await;
     sqlx::query("UPDATE webhook_subscriptions SET secret = $2 WHERE id = $1")
@@ -250,7 +260,9 @@ async fn a_secret_that_does_not_decrypt_backs_off_instead_of_blocking_the_retry_
 
 #[tokio::test]
 async fn a_dns_lookup_that_hangs_counts_against_the_attempt_timeout_and_is_retried() {
-    let app = TestApp::start_with(&[("WEBHOOKS_TIMEOUT", "300ms")]).await;
+    let Some(app) = TestApp::start_with(&[("WEBHOOKS_TIMEOUT", "300ms")]).await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     let (id, _) = http_subscription(&app, "client", receiver.port, &["order.created"]).await;
     app.dns.hang("hooks.example.com");
@@ -276,7 +288,9 @@ async fn a_dns_lookup_that_hangs_counts_against_the_attempt_timeout_and_is_retri
 
 #[tokio::test]
 async fn twenty_consecutive_failures_disable_the_subscription() {
-    let app = TestApp::start_with(&[("WEBHOOKS_MAX_ATTEMPTS", "1")]).await;
+    let Some(app) = TestApp::start_with(&[("WEBHOOKS_MAX_ATTEMPTS", "1")]).await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     receiver.set_status(500);
     let (id, _) = http_subscription(&app, "client", receiver.port, &["order.created"]).await;
@@ -300,7 +314,9 @@ async fn twenty_consecutive_failures_disable_the_subscription() {
 
 #[tokio::test]
 async fn dns_rebinding_and_redirects_are_recorded_and_never_followed() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let receiver = Receiver::start().await;
     let client = token("client", "ROLE_CLIENT");
     let (status, created) = app
@@ -355,7 +371,9 @@ async fn dns_rebinding_and_redirects_are_recorded_and_never_followed() {
 
 #[tokio::test]
 async fn redelivery_sends_the_same_event_as_a_new_delivery() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (id, secret, inbox) = app.inbox_subscription(&client, &["webhook.ping"]).await;
     let (_, ping) = app
@@ -415,7 +433,9 @@ async fn redelivery_sends_the_same_event_as_a_new_delivery() {
 
 #[tokio::test]
 async fn inboxes_are_private_limited_keep_fifty_requests_and_fail_once_deleted() {
-    let app = TestApp::start_with(&[("WEBHOOKS_INBOX_REQUEST_LIMIT", "3")]).await;
+    let Some(app) = TestApp::start_with(&[("WEBHOOKS_INBOX_REQUEST_LIMIT", "3")]).await else {
+        return;
+    };
     let client = token("client", "ROLE_CLIENT");
     let (id, _, inbox) = app.inbox_subscription(&client, &["webhook.ping"]).await;
     let (status, _) = app
@@ -491,8 +511,14 @@ fn email_event(sequence: i64, request_id: &str, template: &str, properties: &str
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end story: render, send once, list, then the JMS transport"
+)]
 async fn requested_emails_are_rendered_sent_once_and_listed() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let request_id = "00000000-0000-0000-0000-00000000a001";
     app.backend.publish(&email_event(
         1,
@@ -596,7 +622,10 @@ async fn requested_emails_are_rendered_sent_once_and_listed() {
 
 #[tokio::test]
 async fn the_local_outbox_is_for_administrators_with_the_configured_key() {
-    let app = TestApp::start_with(&[("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "s3cret")]).await;
+    let Some(app) = TestApp::start_with(&[("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "s3cret")]).await
+    else {
+        return;
+    };
     let (status, _) = app
         .get(
             "/api/v1/local/notifications/outbox",
@@ -615,7 +644,9 @@ async fn the_local_outbox_is_for_administrators_with_the_configured_key() {
         .unwrap();
     let (status, _, body) = app.send(request).await;
     assert_eq!((status, body), (StatusCode::OK, json!([])));
-    let jms = TestApp::start_with(&[("NOTIFICATION_EMAIL_TRANSPORT", "jms")]).await;
+    let Some(jms) = TestApp::start_with(&[("NOTIFICATION_EMAIL_TRANSPORT", "jms")]).await else {
+        return;
+    };
     let (status, body) = jms.get("/api/v1/local/notifications/outbox", &admin).await;
     assert_eq!(
         (status, body),
@@ -628,7 +659,9 @@ async fn the_local_outbox_is_for_administrators_with_the_configured_key() {
 
 #[tokio::test]
 async fn the_feed_keeps_its_cursor_through_outages_and_moves_past_filtered_events() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     *app.backend.state.feed_status.lock().unwrap() = Some(503);
     assert_eq!(app.app.events.poll().await, 0);
     assert_eq!(app.app.events.cursor().await.unwrap(), 0);
@@ -659,7 +692,9 @@ async fn the_feed_keeps_its_cursor_through_outages_and_moves_past_filtered_event
 
 #[tokio::test]
 async fn a_poll_stops_after_twenty_pages() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     for sequence in 1..=2_100 {
         app.backend
             .publish(&feed_event(sequence, "order.paid", "nobody", "{}"));
@@ -671,7 +706,9 @@ async fn a_poll_stops_after_twenty_pages() {
 
 #[tokio::test]
 async fn subscriptions_and_inboxes_are_imported_once_with_ids_tokens_and_secrets() {
-    let app = TestApp::start().await;
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
     let backend = &app.app.backend;
     assert_eq!(
         app.app.state.webhooks.import_once(backend).await,

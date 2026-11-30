@@ -13,7 +13,9 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-Integration tests need Docker (a reusable `notification-rs-test-postgres` container on 16543).
+Integration tests use `TEST_DATABASE_URL` (a `postgres://user:pass@host:port` server) when set;
+otherwise they start a throwaway PostgreSQL container (random local port, removed when the tests
+exit). Without Docker they fail when `CI` is set and print `SKIPPED:` and pass locally.
 Parity with the Java image: `scripts/parity/run.py` (see PORTING.md).
 
 ## Behaviour contract
