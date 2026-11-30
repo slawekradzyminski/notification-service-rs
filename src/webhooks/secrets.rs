@@ -20,6 +20,27 @@ const ITERATIONS: u32 = 1024;
 
 type Cipher = AesGcm<Aes256, U16>;
 
+/// A misconfigured encryption key, or a stored secret that does not decrypt with it.
+#[derive(Debug, thiserror::Error)]
+pub enum SecretError {
+    #[error("WEBHOOKS_SECRET_ENCRYPTION_PASSWORD must be configured")]
+    MissingPassword,
+    #[error("WEBHOOKS_SECRET_ENCRYPTION_SALT must be at least 8 bytes in hexadecimal")]
+    InvalidSalt,
+    #[error("the derived key does not fit AES-256")]
+    InvalidKey,
+    #[error("stored secret is not hex")]
+    NotHex(#[source] hex::FromHexError),
+    #[error("stored secret is too short")]
+    TooShort,
+    #[error("bad nonce")]
+    BadNonce,
+    #[error("Unable to decrypt the stored secret (wrong key?)")]
+    Decrypt,
+    #[error("stored secret is not UTF-8")]
+    NotUtf8(#[source] std::string::FromUtf8Error),
+}
+
 pub struct Secrets {
     cipher: Cipher,
 }
@@ -28,19 +49,20 @@ impl Secrets {
     /// # Errors
     ///
     /// A blank password, or a salt that is not at least 8 bytes of hex.
-    pub fn new(password: &str, salt: &str) -> Result<Self, String> {
+    pub fn new(password: &str, salt: &str) -> Result<Self, SecretError> {
         if password.trim().is_empty() {
-            return Err("WEBHOOKS_SECRET_ENCRYPTION_PASSWORD must be configured".into());
+            return Err(SecretError::MissingPassword);
         }
         let salt_ok = salt.len() >= 16
             && salt.len().is_multiple_of(2)
             && salt.bytes().all(|b| b.is_ascii_hexdigit());
-        let salt_bytes = hex::decode(salt).ok().filter(|_| salt_ok).ok_or_else(|| {
-            "WEBHOOKS_SECRET_ENCRYPTION_SALT must be at least 8 bytes in hexadecimal".to_string()
-        })?;
+        let salt_bytes = hex::decode(salt)
+            .ok()
+            .filter(|_| salt_ok)
+            .ok_or(SecretError::InvalidSalt)?;
         let mut key = [0u8; 32];
         pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), &salt_bytes, ITERATIONS, &mut key);
-        let cipher = Cipher::new_from_slice(&key).map_err(|e| e.to_string())?;
+        let cipher = Cipher::new_from_slice(&key).map_err(|_| SecretError::InvalidKey)?;
         Ok(Self { cipher })
     }
 
@@ -64,18 +86,18 @@ impl Secrets {
     /// # Errors
     ///
     /// A value that is not hex, too short, or was encrypted with another key.
-    pub fn reveal(&self, stored: &str) -> Result<String, String> {
-        let bytes = hex::decode(stored).map_err(|_| "stored secret is not hex".to_string())?;
+    pub fn reveal(&self, stored: &str) -> Result<String, SecretError> {
+        let bytes = hex::decode(stored).map_err(SecretError::NotHex)?;
         if bytes.len() < NONCE_BYTES + 16 {
-            return Err("stored secret is too short".into());
+            return Err(SecretError::TooShort);
         }
         let (nonce, encrypted) = bytes.split_at(NONCE_BYTES);
-        let nonce = Nonce::<U16>::try_from(nonce).map_err(|_| "bad nonce".to_string())?;
+        let nonce = Nonce::<U16>::try_from(nonce).map_err(|_| SecretError::BadNonce)?;
         let plain = self
             .cipher
             .decrypt(&nonce, encrypted)
-            .map_err(|_| "Unable to decrypt the stored secret (wrong key?)".to_string())?;
-        String::from_utf8(plain).map_err(|_| "stored secret is not UTF-8".to_string())
+            .map_err(|_| SecretError::Decrypt)?;
+        String::from_utf8(plain).map_err(SecretError::NotUtf8)
     }
 }
 

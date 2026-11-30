@@ -14,6 +14,7 @@ use fe2o3_amqp::link::receiver::CreditMode;
 use fe2o3_amqp::types::messaging::{Body, Modified};
 use fe2o3_amqp::types::primitives::{SimpleValue, Value};
 
+use crate::amqp::BrokerError;
 use crate::backend::FeedEvent;
 use crate::config::BrokerConfig;
 use crate::correlation;
@@ -86,7 +87,7 @@ async fn consume(
     config: &BrokerConfig,
     queue: &str,
     index: usize,
-) -> Result<(), String> {
+) -> Result<(), BrokerError> {
     let (mut connection, mut session) = crate::amqp::open(config, CONSUMER).await?;
     // One message at a time, like a transacted JMS consumer: the message group of an order stays
     // in sequence and a failed message is redelivered before the next one.
@@ -96,12 +97,15 @@ async fn consume(
         .credit_mode(CreditMode::Auto(1))
         .attach(&mut session)
         .await
-        .map_err(|e| format!("cannot attach to {queue}: {e}"))?;
+        .map_err(|source| BrokerError::AttachReceiver {
+            queue: queue.to_string(),
+            source: Box::new(source),
+        })?;
     tracing::info!("Event broker listener started on {queue}");
     let result = loop {
         let delivery = match receiver.recv::<Body<Value>>().await {
             Ok(delivery) => delivery,
-            Err(error) => break Err(format!("receive failed: {error}")),
+            Err(error) => break Err(BrokerError::Receive(Box::new(error))),
         };
         let traceparent = delivery
             .message()
@@ -127,7 +131,7 @@ async fn consume(
             Err(error) => Err(error),
         };
         let settled = match outcome {
-            Ok(()) => receiver.accept(&delivery).await.map_err(|e| e.to_string()),
+            Ok(()) => receiver.accept(&delivery).await,
             Err(cause) => {
                 tracing::warn!("Event message rolled back for redelivery: {cause}");
                 receiver
@@ -140,11 +144,10 @@ async fn consume(
                         },
                     )
                     .await
-                    .map_err(|e| e.to_string())
             }
         };
         if let Err(error) = settled {
-            break Err(format!("settlement failed: {error}"));
+            break Err(BrokerError::Settle(Box::new(error)));
         }
     };
     let _ = receiver.close().await;

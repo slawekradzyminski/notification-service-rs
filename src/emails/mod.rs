@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::amqp::EmailProducer;
+use crate::amqp::{BrokerError, EmailProducer};
 use crate::clock::Clock;
 use crate::config::{EmailConfig, EmailTransport};
 use crate::correlation;
@@ -244,7 +244,7 @@ impl Emails {
                     None
                 }
                 Err(reason) => {
-                    span.error(&reason);
+                    span.error(&reason.to_string());
                     tracing::warn!(
                         "{} email {} could not be sent: {reason}",
                         attempt.email.template,
@@ -265,12 +265,12 @@ impl Emails {
     }
 
     /// Hands a rendered email to the configured transport.
-    async fn send(&self, email: &Email) -> Result<(), String> {
+    async fn send(&self, email: &Email) -> Result<(), BrokerError> {
         match (self.config.transport, &self.producer) {
             (EmailTransport::Jms, Some(producer)) => {
                 producer.send(email.to_json().to_string()).await
             }
-            (EmailTransport::Jms, None) => Err("no broker configured".into()),
+            (EmailTransport::Jms, None) => Err(BrokerError::NotConfigured),
             (EmailTransport::LocalOutbox, _) => {
                 tracing::info!(
                     "Local email outbox - not sending {} email to {}",

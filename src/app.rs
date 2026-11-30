@@ -20,7 +20,7 @@ use crate::ratelimit::RateLimiter;
 use crate::telemetry::Spans;
 use crate::webhooks::Webhooks;
 use crate::webhooks::http_sender::HttpSender;
-use crate::webhooks::secrets::Secrets;
+use crate::webhooks::secrets::{SecretError, Secrets};
 use crate::webhooks::url_policy::{Resolver, SystemResolver, UrlPolicy};
 
 /// What tests replace: the clock, DNS, the loopback exemption of the SSRF guard, TLS roots and
@@ -56,7 +56,7 @@ impl App {
     /// # Errors
     ///
     /// An unusable secret encryption key.
-    pub fn build(config: Config, options: Options, spans: Spans) -> Result<Self, String> {
+    pub fn build(config: Config, options: Options, spans: Spans) -> Result<Self, SecretError> {
         let config = Arc::new(config);
         let pool = db::pool(&config.database);
         let metrics = Arc::new(Metrics::new());

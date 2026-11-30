@@ -24,15 +24,57 @@ pub const TYPE_ID_PROPERTY: &str = "_awesome_";
 pub const EMAIL_TYPE_ID: &str = "com.awesome.testing.dto.email.EmailDto";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A broker failure (the large AMQP errors boxed, to keep futures small). The texts are the ones the failed-email reason (`JMSException: <text>`) and
+/// the listener logs have always shown; the causes stay reachable through `source()`.
+#[derive(Debug, thiserror::Error)]
+pub enum BrokerError {
+    #[error("timed out connecting to {url}")]
+    ConnectTimeout { url: String },
+    #[error("cannot connect to {url}: {source}")]
+    Connect {
+        url: String,
+        source: Box<fe2o3_amqp::connection::OpenError>,
+    },
+    #[error("cannot open a session on {url}: {source}")]
+    Session {
+        url: String,
+        source: Box<fe2o3_amqp::session::BeginError>,
+    },
+    #[error("cannot attach to queue {queue}: {source}")]
+    AttachSender {
+        queue: String,
+        source: Box<fe2o3_amqp::link::SenderAttachError>,
+    },
+    #[error("cannot attach to {queue}: {source}")]
+    AttachReceiver {
+        queue: String,
+        source: Box<fe2o3_amqp::link::ReceiverAttachError>,
+    },
+    #[error("no broker configured")]
+    NotConfigured,
+    #[error("no broker link")]
+    NoLink,
+    #[error("the broker did not accept the message: {0}")]
+    NotAccepted(String),
+    #[error("send failed: {0}")]
+    Send(#[source] Box<fe2o3_amqp::link::SendError>),
+    #[error("timed out waiting for the broker")]
+    SendTimeout,
+    #[error("receive failed: {0}")]
+    Receive(#[source] Box<fe2o3_amqp::link::RecvError>),
+    #[error("settlement failed: {0}")]
+    Settle(#[source] Box<fe2o3_amqp::link::DispositionError>),
+}
+
 /// Opens a connection and a session to the broker.
 ///
 /// # Errors
 ///
-/// Connection, authentication or session failures, as text.
+/// Connection, authentication or session failures.
 pub async fn open(
     config: &BrokerConfig,
     container: &str,
-) -> Result<(ConnectionHandle<()>, SessionHandle<()>), String> {
+) -> Result<(ConnectionHandle<()>, SessionHandle<()>), BrokerError> {
     let url = format!("amqp://{}:{}", config.host, config.port);
     let connecting = Connection::builder()
         .container_id(format!("{container}-{}", uuid::Uuid::new_v4()))
@@ -43,11 +85,17 @@ pub async fn open(
         .open(url.as_str());
     let mut connection = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
         .await
-        .map_err(|_| format!("timed out connecting to {url}"))?
-        .map_err(|e| format!("cannot connect to {url}: {e}"))?;
+        .map_err(|_| BrokerError::ConnectTimeout { url: url.clone() })?
+        .map_err(|source| BrokerError::Connect {
+            url: url.clone(),
+            source: Box::new(source),
+        })?;
     let session = Session::begin(&mut connection)
         .await
-        .map_err(|e| format!("cannot open a session on {url}: {e}"))?;
+        .map_err(|source| BrokerError::Session {
+            url,
+            source: Box::new(source),
+        })?;
     Ok((connection, session))
 }
 
@@ -79,13 +127,13 @@ impl EmailProducer {
     /// # Errors
     ///
     /// The broker could not be reached or did not accept the message.
-    pub async fn send(&self, body: String) -> Result<(), String> {
+    pub async fn send(&self, body: String) -> Result<(), BrokerError> {
         let mut guard = self.link.lock().await;
         if guard.is_none() {
             *guard = Some(self.connect().await?);
         }
         let Some(link) = guard.as_mut() else {
-            return Err("no broker link".into());
+            return Err(BrokerError::NoLink);
         };
         let message = Message::builder()
             .header(Header {
@@ -112,9 +160,9 @@ impl EmailProducer {
         let result = tokio::time::timeout(CONNECT_TIMEOUT, link.sender.send(message)).await;
         let failure = match result {
             Ok(Ok(Outcome::Accepted(_))) => return Ok(()),
-            Ok(Ok(other)) => format!("the broker did not accept the message: {other:?}"),
-            Ok(Err(e)) => format!("send failed: {e}"),
-            Err(_) => "timed out waiting for the broker".to_string(),
+            Ok(Ok(other)) => BrokerError::NotAccepted(format!("{other:?}")),
+            Ok(Err(e)) => BrokerError::Send(Box::new(e)),
+            Err(_) => BrokerError::SendTimeout,
         };
         if let Some(mut broken) = guard.take() {
             let _ = broken.sender.close().await;
@@ -124,7 +172,7 @@ impl EmailProducer {
         Err(failure)
     }
 
-    async fn connect(&self) -> Result<Link, String> {
+    async fn connect(&self) -> Result<Link, BrokerError> {
         let (connection, mut session) = open(&self.config, "notification-service-email").await?;
         let target = Target::builder()
             .address(self.destination.clone())
@@ -135,7 +183,10 @@ impl EmailProducer {
             .target(target)
             .attach(&mut session)
             .await
-            .map_err(|e| format!("cannot attach to queue {}: {e}", self.destination))?;
+            .map_err(|source| BrokerError::AttachSender {
+                queue: self.destination.clone(),
+                source: Box::new(source),
+            })?;
         Ok(Link {
             connection,
             session,

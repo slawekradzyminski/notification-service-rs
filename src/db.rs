@@ -78,20 +78,41 @@ fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
+/// Why the schema could not be migrated.
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationError {
+    #[error("cannot connect to PostgreSQL: {0}")]
+    Connect(#[source] sqlx::Error),
+    #[error("cannot take the migration lock: {0}")]
+    Lock(#[source] sqlx::Error),
+    #[error("schema migration failed: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("migration {version} failed earlier; repair flyway_schema_history first")]
+    FailedEarlier { version: String },
+    #[error(
+        "migration checksum mismatch for version {version}: applied {applied:?}, local {local}"
+    )]
+    ChecksumMismatch {
+        version: String,
+        applied: Option<i32>,
+        local: i32,
+    },
+}
+
 /// Creates the schema if needed and applies every migration not recorded yet, failing (like
 /// Flyway's validate) when a recorded migration's checksum differs from the script.
-pub async fn migrate(config: &DatabaseConfig) -> Result<(), String> {
+pub async fn migrate(config: &DatabaseConfig) -> Result<(), MigrationError> {
     let options = connect_options(config);
     let mut conn = sqlx::PgConnection::connect_with(&options)
         .await
-        .map_err(|e| format!("cannot connect to PostgreSQL: {e}"))?;
+        .map_err(MigrationError::Connect)?;
     let schema = quote(&config.schema);
     let history = format!("{schema}.{}", quote(HISTORY));
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(LOCK_KEY)
         .execute(&mut conn)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(MigrationError::Lock)?;
     let result = migrate_locked(&mut conn, config, &schema, &history).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(LOCK_KEY)
@@ -106,19 +127,16 @@ async fn migrate_locked(
     config: &DatabaseConfig,
     schema: &str,
     history: &str,
-) -> Result<(), String> {
-    let error = |e: sqlx::Error| format!("schema migration failed: {e}");
+) -> Result<(), MigrationError> {
     let schema_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = $1)")
             .bind(&config.schema)
             .fetch_one(&mut *conn)
-            .await
-            .map_err(error)?;
+            .await?;
     if !schema_exists {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&mut *conn)
-            .await
-            .map_err(error)?;
+            .await?;
     }
     let history_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname = $1 AND tablename = $2)",
@@ -126,8 +144,7 @@ async fn migrate_locked(
     .bind(&config.schema)
     .bind(HISTORY)
     .fetch_one(&mut *conn)
-    .await
-    .map_err(error)?;
+    .await?;
     if !history_exists {
         create_history(conn, config, schema_exists, history).await?;
     }
@@ -136,23 +153,22 @@ async fn migrate_locked(
     )))
     .fetch_all(&mut *conn)
     .await
-    .map_err(error)?;
+    ?;
     for row in &applied {
         let version: Option<String> = row.get("version");
         let success: bool = row.get("success");
         let checksum: Option<i32> = row.get("checksum");
         let Some(version) = version else { continue };
         if !success {
-            return Err(format!(
-                "migration {version} failed earlier; repair flyway_schema_history first"
-            ));
+            return Err(MigrationError::FailedEarlier { version });
         }
         match MIGRATIONS.iter().find(|m| m.version == version) {
             Some(migration) if checksum != Some(flyway_checksum(migration.sql)) => {
-                return Err(format!(
-                    "migration checksum mismatch for version {version}: applied {checksum:?}, local {}",
-                    flyway_checksum(migration.sql)
-                ));
+                return Err(MigrationError::ChecksumMismatch {
+                    version,
+                    applied: checksum,
+                    local: flyway_checksum(migration.sql),
+                });
             }
             Some(_) => {}
             None => tracing::warn!(
@@ -169,17 +185,13 @@ async fn migrate_locked(
             continue;
         }
         let started = Instant::now();
-        let mut tx = conn.begin().await.map_err(error)?;
-        sqlx::raw_sql(migration.sql)
-            .execute(&mut *tx)
-            .await
-            .map_err(error)?;
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql(migration.sql).execute(&mut *tx).await?;
         let rank: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COALESCE(MAX(installed_rank), 0) + 1 FROM {history}"
         )))
         .fetch_one(&mut *tx)
-        .await
-        .map_err(error)?;
+        .await?;
         let elapsed = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {history} (installed_rank, version, description, type, script, checksum, \
@@ -193,8 +205,8 @@ async fn migrate_locked(
         .bind(elapsed)
         .execute(&mut *tx)
         .await
-        .map_err(error)?;
-        tx.commit().await.map_err(error)?;
+        ?;
+        tx.commit().await?;
         tracing::info!(
             "Migrated schema \"{}\" to version {} - {}",
             config.schema,
@@ -211,8 +223,7 @@ async fn create_history(
     config: &DatabaseConfig,
     schema_exists: bool,
     history: &str,
-) -> Result<(), String> {
-    let error = |e: sqlx::Error| format!("schema migration failed: {e}");
+) -> Result<(), MigrationError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE {history} (\n\
          \"installed_rank\" INT NOT NULL,\n\
@@ -230,8 +241,7 @@ async fn create_history(
          CREATE INDEX \"{HISTORY}_s_idx\" ON {history} (\"success\");"
     )))
     .execute(&mut *conn)
-    .await
-    .map_err(error)?;
+    .await?;
     if !schema_exists {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {history} (installed_rank, version, description, type, script, checksum, \
@@ -241,7 +251,7 @@ async fn create_history(
         .bind(quote(&config.schema))
         .execute(&mut *conn)
         .await
-        .map_err(error)?;
+        ?;
     }
     Ok(())
 }
