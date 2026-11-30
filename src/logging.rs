@@ -36,7 +36,7 @@ pub fn init(format: LogFormat) {
 /// location and correlation ids. `RUST_BACKTRACE=1` adds the backtrace.
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
-        let message = crate::supervisor::panic_message(info.payload());
+        let message = crate::supervise::panic_message(info.payload());
         let location = info
             .location()
             .map_or_else(|| "unknown location".to_string(), ToString::to_string);

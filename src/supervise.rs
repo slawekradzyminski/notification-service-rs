@@ -17,6 +17,9 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_mins(1);
 /// A run that lasted this long resets the backoff.
 const STABLE_AFTER: Duration = Duration::from_mins(1);
+/// The log target (the `logger` of ECS lines) from before the module was renamed from
+/// `supervisor`, so log lines and `RUST_LOG` directives stay the same.
+const TARGET: &str = "notification_service_rs::supervisor";
 
 /// Runs `worker()` in a task and starts it again whenever it panics.
 pub fn supervise<F, Fut>(name: String, worker: F) -> JoinHandle<()>
@@ -43,7 +46,7 @@ where
             let started = Instant::now();
             match tokio::spawn(worker()).await {
                 Ok(()) => {
-                    tracing::info!("{name} stopped: its work source is closed");
+                    tracing::info!(target: TARGET, "{name} stopped: its work source is closed");
                     return;
                 }
                 Err(error) if error.is_cancelled() => return,
@@ -52,6 +55,7 @@ where
                         backoff = initial;
                     }
                     tracing::error!(
+                        target: TARGET,
                         "{name} panicked ({}); restarting it in {} ms",
                         panic_message(&error.into_panic()),
                         backoff.as_millis()

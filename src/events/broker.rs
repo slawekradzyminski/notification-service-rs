@@ -55,7 +55,7 @@ pub fn start(events: &Arc<Events>, config: &BrokerConfig, address: &str, concurr
         // A panic while handling a message restarts the consumer; the unsettled message is
         // redelivered by the broker.
         let name = format!("Event broker consumer {index} on {queue}");
-        crate::supervisor::supervise(name, move || {
+        crate::supervise::supervise(name, move || {
             let events = Arc::clone(&events);
             let config = config.clone();
             let queue = queue.clone();

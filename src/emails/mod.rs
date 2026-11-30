@@ -179,7 +179,7 @@ impl Emails {
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
         // A panicking attempt restarts the worker; the email it had claimed is retried by the
         // retry job once its lease has passed.
-        crate::supervisor::supervise("Email dispatch worker".into(), move || {
+        crate::supervise::supervise("Email dispatch worker".into(), move || {
             let this = Arc::clone(&this);
             let rx = Arc::clone(&rx);
             async move {

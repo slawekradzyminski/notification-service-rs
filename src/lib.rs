@@ -21,6 +21,6 @@ pub mod logging;
 pub mod metrics;
 pub mod nullable;
 pub mod ratelimit;
-pub mod supervisor;
+pub mod supervise;
 pub mod telemetry;
 pub mod webhooks;

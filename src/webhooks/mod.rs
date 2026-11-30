@@ -25,7 +25,7 @@ use crate::clock::Clock;
 use crate::config::WebhookConfig;
 use crate::correlation;
 use crate::metrics::Metrics;
-use crate::supervisor;
+use crate::supervise;
 use crate::telemetry::{Kind, Spans};
 use delivery_log::{Attempt, Outcome};
 use http_sender::{HttpSender, SendError};
@@ -92,7 +92,7 @@ impl Webhooks {
             let rx = Arc::clone(&rx);
             // A panicking attempt restarts its worker; the delivery it had claimed is retried by
             // the retry job once its lease has passed.
-            supervisor::supervise(format!("Webhook dispatch worker {index}"), move || {
+            supervise::supervise(format!("Webhook dispatch worker {index}"), move || {
                 let this = Arc::clone(&this);
                 let rx = Arc::clone(&rx);
                 async move {
