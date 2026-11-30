@@ -3,6 +3,7 @@
 //! makes `NOTIFICATION_SERVICE_TOKEN` mandatory), so the image is a drop-in replacement.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::time::Duration;
 
 use crate::durations;
@@ -61,7 +62,7 @@ pub enum LogFormat {
     Ecs,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DatabaseConfig {
     pub host: String,
     pub port: u16,
@@ -72,7 +73,7 @@ pub struct DatabaseConfig {
     pub max_connections: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BrokerConfig {
     /// `host:port` of the Artemis acceptor (from `SPRING_ARTEMIS_BROKER_URL`).
     pub host: String,
@@ -98,7 +99,7 @@ pub struct RetryConfig {
     pub batch_size: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EmailConfig {
     pub transport: EmailTransport,
     pub destination: String,
@@ -111,7 +112,7 @@ pub struct EmailConfig {
     pub local_outbox_access_key: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WebhookConfig {
     pub allow_http: bool,
     pub allowed_ports: Vec<u16>,
@@ -159,7 +160,7 @@ pub struct TracingConfig {
     pub sampling_probability: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
     pub port: u16,
     pub database: DatabaseConfig,
@@ -176,6 +177,119 @@ pub struct Config {
     pub jwks_refresh_interval: Duration,
     pub exposed_endpoints: Vec<String>,
     pub log_format: LogFormat,
+}
+
+/// Shows whether a secret setting is set, never its value.
+struct Redacted<'a>(&'a str);
+
+impl fmt::Debug for Redacted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_empty() {
+            "\"\""
+        } else {
+            "\"<redacted>\""
+        })
+    }
+}
+
+// Debug by hand, so a logged or panicking configuration never prints a password, key or token.
+
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("schema", &self.schema)
+            .field("username", &self.username)
+            .field("password", &Redacted(&self.password))
+            .field("max_connections", &self.max_connections)
+            .finish()
+    }
+}
+
+impl fmt::Debug for BrokerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrokerConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &Redacted(&self.password))
+            .finish()
+    }
+}
+
+impl fmt::Debug for EmailConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmailConfig")
+            .field("transport", &self.transport)
+            .field("destination", &self.destination)
+            .field("max_attempts", &self.max_attempts)
+            .field("initial_backoff", &self.initial_backoff)
+            .field("max_backoff", &self.max_backoff)
+            .field("async_dispatch", &self.async_dispatch)
+            .field("retry", &self.retry)
+            .field("local_outbox_capacity", &self.local_outbox_capacity)
+            .field(
+                "local_outbox_access_key",
+                &Redacted(&self.local_outbox_access_key),
+            )
+            .finish()
+    }
+}
+
+impl fmt::Debug for WebhookConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookConfig")
+            .field("allow_http", &self.allow_http)
+            .field("allowed_ports", &self.allowed_ports)
+            .field("timeout", &self.timeout)
+            .field("max_attempts", &self.max_attempts)
+            .field("initial_backoff", &self.initial_backoff)
+            .field("auto_disable_after", &self.auto_disable_after)
+            .field(
+                "max_subscriptions_per_user",
+                &self.max_subscriptions_per_user,
+            )
+            .field("max_inboxes_per_user", &self.max_inboxes_per_user)
+            .field("inbox_request_limit", &self.inbox_request_limit)
+            .field("async_dispatch", &self.async_dispatch)
+            .field("retry", &self.retry)
+            .field(
+                "secret_encryption_password",
+                &Redacted(&self.secret_encryption_password),
+            )
+            .field(
+                "secret_encryption_salt",
+                &Redacted(&self.secret_encryption_salt),
+            )
+            .field("import_enabled", &self.import_enabled)
+            .field("import_initial_delay", &self.import_initial_delay)
+            .field("import_retry_interval", &self.import_retry_interval)
+            .finish()
+    }
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("backend_base_url", &self.backend_base_url)
+            .field("backend_connect_timeout", &self.backend_connect_timeout)
+            .field("backend_read_timeout", &self.backend_read_timeout)
+            .field("service_token", &Redacted(&self.service_token))
+            .field("events", &self.events)
+            .field("broker", &self.broker)
+            .field("email", &self.email)
+            .field("webhooks", &self.webhooks)
+            .field("rate_limit", &self.rate_limit)
+            .field("tracing", &self.tracing)
+            .field("jwks_refresh_interval", &self.jwks_refresh_interval)
+            .field("exposed_endpoints", &self.exposed_endpoints)
+            .field("log_format", &self.log_format)
+            .finish()
+    }
 }
 
 /// A source of settings: the process environment, or a map in tests.
@@ -533,6 +647,38 @@ mod tests {
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn debug_output_never_shows_secrets() {
+        let config = Config::load(&settings(&[
+            ("SPRING_DATASOURCE_PASSWORD", "db-pass-1234"),
+            ("SPRING_ARTEMIS_PASSWORD", "broker-pass-1234"),
+            ("NOTIFICATION_SERVICE_TOKEN", "service-token-1234"),
+            ("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "outbox-key-1234"),
+            (
+                "WEBHOOKS_SECRET_ENCRYPTION_PASSWORD",
+                "encryption-pass-1234",
+            ),
+            ("WEBHOOKS_SECRET_ENCRYPTION_SALT", "0123456789abcdef1234"),
+        ]))
+        .unwrap();
+        let debug = format!("{config:?} {config:#?}");
+        for secret in [
+            "db-pass-1234",
+            "broker-pass-1234",
+            "service-token-1234",
+            "outbox-key-1234",
+            "encryption-pass-1234",
+            "0123456789abcdef1234",
+        ] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
+        assert!(debug.contains("password: \"<redacted>\""));
+        assert!(
+            debug.contains("host: \"localhost\""),
+            "other fields stay visible"
+        );
     }
 
     #[test]

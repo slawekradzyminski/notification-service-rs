@@ -21,8 +21,9 @@ pub const MAX_ERROR: usize = 1000;
 /// `last_error` of an attempt whose subscription secret does not decrypt (nothing was sent).
 pub const UNDECRYPTABLE_SECRET: &str = "Signing secret cannot be decrypted; nothing was sent";
 
-/// Everything one attempt needs, read in the claiming transaction.
-#[derive(Clone, Debug)]
+/// Everything one attempt needs, read in the claiming transaction. `Debug` leaves out the
+/// decrypted signing secret.
+#[derive(Clone)]
 pub struct Attempt {
     pub delivery_id: Uuid,
     pub subscription_id: i64,
@@ -33,6 +34,22 @@ pub struct Attempt {
     pub payload: String,
     pub request_id: Option<String>,
     pub traceparent: Option<String>,
+}
+
+impl std::fmt::Debug for Attempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attempt")
+            .field("delivery_id", &self.delivery_id)
+            .field("subscription_id", &self.subscription_id)
+            .field("username", &self.username)
+            .field("url", &self.url)
+            .field("secret", &"<redacted>")
+            .field("event_type", &self.event_type)
+            .field("payload", &self.payload)
+            .field("request_id", &self.request_id)
+            .field("traceparent", &self.traceparent)
+            .finish()
+    }
 }
 
 /// Result of one attempt. Non-retryable failures (a target the SSRF guard blocks, a missing
