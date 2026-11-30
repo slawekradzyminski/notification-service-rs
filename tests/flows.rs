@@ -177,6 +177,78 @@ async fn a_retry_that_arrives_resets_the_failure_counter() {
 }
 
 #[tokio::test]
+async fn a_secret_that_does_not_decrypt_backs_off_instead_of_blocking_the_retry_queue() {
+    let app = TestApp::start_with(&[("WEBHOOKS_RETRY_BATCH_SIZE", "1")]).await;
+    let receiver = Receiver::start().await;
+    let (broken, _) = http_subscription(&app, "client", receiver.port, &["order.created"]).await;
+    sqlx::query("UPDATE webhook_subscriptions SET secret = $2 WHERE id = $1")
+        .bind(broken)
+        .bind("00".repeat(40))
+        .execute(app.pool())
+        .await
+        .unwrap();
+    app.backend
+        .publish(&feed_event(1, "order.created", "client", "{}"));
+    app.app.events.poll().await;
+    let first = &deliveries(&app, "client", broken).await[0];
+    assert_eq!(first["status"], json!("PENDING"));
+    assert_eq!(first["attempts"], json!(1));
+    assert_eq!(
+        first["lastError"],
+        json!("Signing secret cannot be decrypted; nothing was sent")
+    );
+    assert_eq!(first["nextAttemptAt"], json!("2026-11-10T12:01:00Z"));
+    assert_eq!(receiver.received().len(), 0);
+
+    // A healthy delivery that is due gets the one retry slot instead of the broken one.
+    let (healthy, _) = http_subscription(&app, "other", receiver.port, &["order.created"]).await;
+    receiver.set_status(500);
+    app.backend
+        .publish(&feed_event(2, "order.created", "other", "{}"));
+    app.app.events.poll().await;
+    receiver.set_status(204);
+    app.clock.advance(chrono::Duration::seconds(30));
+    sqlx::query("UPDATE webhook_deliveries SET next_attempt_at = $1 WHERE status = 'PENDING' AND subscription_id = $2")
+        .bind(app.clock.now())
+        .bind(healthy)
+        .execute(app.pool())
+        .await
+        .unwrap();
+    assert_eq!(app.app.state.webhooks.retry_due().await, 1);
+    assert_eq!(
+        deliveries(&app, "other", healthy).await[0]["status"],
+        json!("DELIVERED")
+    );
+
+    for _ in 2..=8 {
+        app.clock.advance(chrono::Duration::hours(3));
+        app.app.state.webhooks.retry_due().await;
+    }
+    let last = &deliveries(&app, "client", broken).await[0];
+    assert_eq!(
+        (last["status"].clone(), last["attempts"].clone()),
+        (json!("FAILED"), json!(8))
+    );
+    assert_eq!(last["nextAttemptAt"], Value::Null);
+    let (_, subscription) = app
+        .get(
+            &format!("/api/v1/webhooks/{broken}"),
+            &token("client", "ROLE_CLIENT"),
+        )
+        .await;
+    assert_eq!(
+        subscription["consecutiveFailures"],
+        json!(0),
+        "{subscription}"
+    );
+    assert_eq!(
+        receiver.received().len(),
+        2,
+        "only the healthy delivery was sent"
+    );
+}
+
+#[tokio::test]
 async fn twenty_consecutive_failures_disable_the_subscription() {
     let app = TestApp::start_with(&[("WEBHOOKS_MAX_ATTEMPTS", "1")]).await;
     let receiver = Receiver::start().await;

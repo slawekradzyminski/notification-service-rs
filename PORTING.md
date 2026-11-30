@@ -61,6 +61,7 @@ rules, signature) is the one in the Java README and awesome-localstack
 | Logger names (`notification_service_rs::events` instead of `c.a.n.events.EventFeedPoller`) and fewer start-up lines | Rust module paths; message texts kept (scripts grep for `from the broker`). |
 | Failed email reason text `JMSException: <cause>` | The Java text named the Spring exception class. |
 | Header names to the backend are lower case | HTTP/1.1 header names are case-insensitive. |
+| A delivery whose subscription secret does not decrypt (wrong `WEBHOOKS_SECRET_ENCRYPTION_PASSWORD`/`_SALT`) is a failed attempt: nothing is sent, `lastError` is `Signing secret cannot be decrypted; nothing was sent`, the normal backoff applies and it ends FAILED after the last attempt; the subscription's failure counter is untouched. Java rolled the claim back, leaving it due forever. | Java's rollback kept such deliveries at the head of every retry batch, starving the other deliveries. The backoff (instead of failing at once) leaves time to fix a misconfigured key. |
 
 ## Verification results (2026-11-29)
 

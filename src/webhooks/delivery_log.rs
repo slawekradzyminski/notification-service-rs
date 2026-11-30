@@ -18,6 +18,8 @@ use crate::webhooks::model::{DELIVERED, Delivery, FAILED, PENDING, Subscription}
 use crate::webhooks::payloads;
 
 pub const MAX_ERROR: usize = 1000;
+/// `last_error` of an attempt whose subscription secret does not decrypt (nothing was sent).
+pub const UNDECRYPTABLE_SECRET: &str = "Signing secret cannot be decrypted; nothing was sent";
 
 /// Everything one attempt needs, read in the claiming transaction.
 #[derive(Clone, Debug)]
@@ -224,7 +226,8 @@ impl Webhooks {
     }
 
     /// Claims a due PENDING delivery for one attempt. `None` when another sender holds it, it is
-    /// not due, or its subscription is gone or disabled (the delivery then ends FAILED).
+    /// not due, its subscription is gone or disabled (the delivery then ends FAILED), or the
+    /// subscription's secret does not decrypt (recorded as a failed attempt).
     pub async fn claim(&self, delivery_id: Uuid) -> Result<Option<Attempt>, sqlx::Error> {
         let now = self.clock.now();
         let mut tx = self.pool.begin().await?;
@@ -265,11 +268,43 @@ impl Webhooks {
             self.metrics.given_up("webhook");
             return Ok(None);
         };
-        // A secret that does not decrypt rolls the claim back, as the Java transaction did.
-        let secret = self
-            .secrets
-            .reveal(&owner.secret)
-            .map_err(sqlx::Error::Protocol)?;
+        let secret = match self.secrets.reveal(&owner.secret) {
+            Ok(secret) => secret,
+            Err(reason) => {
+                // Java rolled the claim back, so the delivery stayed due and was picked first by
+                // every retry run, starving the others. It now counts as a failed attempt (backoff,
+                // FAILED after the last one) without touching the subscription's failure counter.
+                tracing::error!(
+                    "Webhook delivery {delivery_id}: the signing secret of subscription {} cannot \
+                     be decrypted ({reason}); check WEBHOOKS_SECRET_ENCRYPTION_PASSWORD and \
+                     WEBHOOKS_SECRET_ENCRYPTION_SALT",
+                    owner.id
+                );
+                let attempts = delivery.attempts + 1;
+                let (status, next_attempt) = if attempts >= self.config.max_attempts {
+                    (FAILED, None)
+                } else {
+                    let delay = backoff(attempts, self.config.initial_backoff);
+                    (PENDING, Some(now + chrono_duration(delay)))
+                };
+                sqlx::query(
+                    "UPDATE webhook_deliveries SET attempts = $2, status = $3, \
+                     next_attempt_at = $4, last_error = $5 WHERE id = $1",
+                )
+                .bind(delivery_id)
+                .bind(attempts)
+                .bind(status)
+                .bind(next_attempt)
+                .bind(UNDECRYPTABLE_SECRET)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                if status == FAILED {
+                    self.metrics.given_up("webhook");
+                }
+                return Ok(None);
+            }
+        };
         tx.commit().await?;
         Ok(Some(Attempt {
             delivery_id: delivery.id,
