@@ -51,23 +51,31 @@ pub fn start(events: &Arc<Events>, config: &BrokerConfig, address: &str, concurr
         let events = Arc::clone(events);
         let config = config.clone();
         let queue = queue.clone();
-        tokio::spawn(async move {
-            let mut reported = false;
-            loop {
-                match Box::pin(consume(&events, &config, &queue, index)).await {
-                    Ok(()) => reported = false,
-                    Err(error) => {
-                        if !reported {
-                            tracing::warn!(
-                                "Event broker listener on {queue} lost its connection ({error}); \
+        // A panic while handling a message restarts the consumer; the unsettled message is
+        // redelivered by the broker.
+        let name = format!("Event broker consumer {index} on {queue}");
+        crate::supervisor::supervise(name, move || {
+            let events = Arc::clone(&events);
+            let config = config.clone();
+            let queue = queue.clone();
+            async move {
+                let mut reported = false;
+                loop {
+                    match Box::pin(consume(&events, &config, &queue, index)).await {
+                        Ok(()) => reported = false,
+                        Err(error) => {
+                            if !reported {
+                                tracing::warn!(
+                                    "Event broker listener on {queue} lost its connection ({error}); \
                                  reconnecting every {} s",
-                                RECOVERY_INTERVAL.as_secs()
-                            );
-                            reported = true;
+                                    RECOVERY_INTERVAL.as_secs()
+                                );
+                                reported = true;
+                            }
                         }
                     }
+                    tokio::time::sleep(RECOVERY_INTERVAL).await;
                 }
-                tokio::time::sleep(RECOVERY_INTERVAL).await;
             }
         });
     }

@@ -25,6 +25,7 @@ use crate::clock::Clock;
 use crate::config::WebhookConfig;
 use crate::correlation;
 use crate::metrics::Metrics;
+use crate::supervisor;
 use crate::telemetry::{Kind, Spans};
 use delivery_log::{Attempt, Outcome};
 use http_sender::{HttpSender, SendError};
@@ -86,14 +87,20 @@ impl Webhooks {
             return;
         }
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
-        for _ in 0..WORKERS {
+        for index in 0..WORKERS {
             let this = Arc::clone(self);
             let rx = Arc::clone(&rx);
-            tokio::spawn(async move {
-                loop {
-                    let next = rx.lock().await.recv().await;
-                    let Some(id) = next else { break };
-                    this.dispatch(id).await;
+            // A panicking attempt restarts its worker; the delivery it had claimed is retried by
+            // the retry job once its lease has passed.
+            supervisor::supervise(format!("Webhook dispatch worker {index}"), move || {
+                let this = Arc::clone(&this);
+                let rx = Arc::clone(&rx);
+                async move {
+                    loop {
+                        let next = rx.lock().await.recv().await;
+                        let Some(id) = next else { break };
+                        this.dispatch(id).await;
+                    }
                 }
             });
         }

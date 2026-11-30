@@ -171,14 +171,23 @@ impl Emails {
         if !self.config.async_dispatch || self.queue.get().is_some() {
             return;
         }
-        let (tx, mut rx) = mpsc::channel::<Uuid>(QUEUE_CAPACITY);
+        let (tx, rx) = mpsc::channel::<Uuid>(QUEUE_CAPACITY);
         if self.queue.set(tx).is_err() {
             return;
         }
         let this = Arc::clone(self);
-        tokio::spawn(async move {
-            while let Some(id) = rx.recv().await {
-                this.dispatch(id).await;
+        let rx = Arc::new(tokio::sync::Mutex::new(rx));
+        // A panicking attempt restarts the worker; the email it had claimed is retried by the
+        // retry job once its lease has passed.
+        crate::supervisor::supervise("Email dispatch worker".into(), move || {
+            let this = Arc::clone(&this);
+            let rx = Arc::clone(&rx);
+            async move {
+                loop {
+                    let next = rx.lock().await.recv().await;
+                    let Some(id) = next else { break };
+                    this.dispatch(id).await;
+                }
             }
         });
     }
