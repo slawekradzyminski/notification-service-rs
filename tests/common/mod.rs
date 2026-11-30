@@ -8,6 +8,8 @@
 //! image on a random 127.0.0.1 port, removed when the test process exits. Without Docker the
 //! database tests fail when `CI` is set and are skipped (with a `SKIPPED:` line) locally.
 
+// `allow`, not `expect`: whether an item is dead differs between the test binaries that include
+// this module, so an expectation would go unfulfilled in some of them.
 #![allow(
     dead_code,
     reason = "each test binary uses a different part of the support code"
