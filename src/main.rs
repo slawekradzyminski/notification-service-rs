@@ -21,6 +21,7 @@ fn main() -> ExitCode {
         }
     };
     logging::init(config.log_format);
+    logging::install_panic_hook();
     // The OTLP exporter's blocking HTTP client must be built outside the async runtime.
     let telemetry = match telemetry::Telemetry::init(&config.tracing) {
         Ok(telemetry) => telemetry,

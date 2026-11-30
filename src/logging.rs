@@ -31,6 +31,24 @@ pub fn init(format: LogFormat) {
         .try_init();
 }
 
+/// Replaces the default panic hook (plain text on stderr) with an ERROR log line in the
+/// configured format, so panics in request handlers and workers reach the log pipeline with their
+/// location and correlation ids. `RUST_BACKTRACE=1` adds the backtrace.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = crate::supervisor::panic_message(info.payload());
+        let location = info
+            .location()
+            .map_or_else(|| "unknown location".to_string(), ToString::to_string);
+        let backtrace = std::backtrace::Backtrace::capture();
+        if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+            tracing::error!(target: "panic", "panicked at {location}: {message}\n{backtrace}");
+        } else {
+            tracing::error!(target: "panic", "panicked at {location}: {message}");
+        }
+    }));
+}
+
 struct Formatter {
     format: LogFormat,
 }

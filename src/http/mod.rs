@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::auth::{self, Principal, TokenValidator};
 use crate::config::Config;
@@ -269,7 +270,26 @@ fn is_public(path: &str) -> bool {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new().fallback(serve).with_state(state)
+    with_panic_guard(Router::new().fallback(serve).with_state(state))
+}
+
+/// A handler that panics answers 500 with Spring Boot's default error body instead of dropping
+/// the connection; the panic hook has logged the panic and its location.
+pub fn with_panic_guard(router: Router) -> Router {
+    router.layer(CatchPanicLayer::custom(
+        |_: Box<dyn std::any::Any + Send + 'static>| {
+            let mut response = crate::error::json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({
+                    "timestamp": crate::json::instant(&chrono::Utc::now()),
+                    "status": 500,
+                    "error": "Internal Server Error",
+                }),
+            );
+            add_security_headers(response.headers_mut());
+            response
+        },
+    ))
 }
 
 /// The filter-chain error body (`application/json;charset=UTF-8`).
@@ -475,6 +495,25 @@ fn allow_response(status: StatusCode, methods: &[Method], body: Body) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_500_in_the_spring_shape() {
+        use tower::ServiceExt as _;
+        async fn boom() -> &'static str {
+            panic!("handler bug")
+        }
+        let router = with_panic_guard(Router::new().route("/boom", axum::routing::get(boom)));
+        let request = Request::builder().uri("/boom").body(Body::empty()).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["status"], json!(500));
+        assert_eq!(body["error"], json!("Internal Server Error"));
+    }
     use crate::config::Settings;
 
     fn config() -> Config {
