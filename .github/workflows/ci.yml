@@ -48,3 +48,13 @@ jobs:
         run: |
           scripts/container-smoke.sh notification-service-rs:ci
           SMOKE_TRACING=true scripts/container-smoke.sh notification-service-rs:ci
+
+  deny:
+    # Advisories, licences, duplicate and banned crates, and sources (deny.toml).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check
