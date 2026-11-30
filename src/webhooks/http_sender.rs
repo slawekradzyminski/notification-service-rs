@@ -262,15 +262,34 @@ async fn read_response<S: AsyncRead + Unpin + ?Sized>(
             _ => break,
         }
     }
-    let bytes = if chunked { dechunk(&body) } else { body };
+    let bytes = if chunked {
+        dechunk(&body).unwrap_or(body)
+    } else {
+        body
+    };
     Ok(Response {
         status,
         body: String::from_utf8_lossy(&bytes).into_owned(),
     })
 }
 
+/// Why a chunked body could not be decoded; the raw bytes are kept as the snippet instead.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DechunkError {
+    /// A chunk-size line that is not hexadecimal.
+    MalformedSize,
+    /// A chunk size larger than the body the sender ever reads ([`MAX_BODY_BYTES`]).
+    OversizedChunk,
+}
+
 /// Best-effort decoding of a (possibly truncated) chunked body, for the response snippet only.
-pub fn dechunk(raw: &[u8]) -> Vec<u8> {
+/// The input is at most [`MAX_BODY_BYTES`] long, so a chunk that claims more is a lie by the
+/// receiver; every offset is checked, so no chunk size can overflow or slice out of bounds.
+///
+/// # Errors
+///
+/// A chunk-size line that is not hexadecimal or exceeds [`MAX_BODY_BYTES`].
+pub fn dechunk(raw: &[u8]) -> Result<Vec<u8>, DechunkError> {
     let mut out = Vec::new();
     let mut position = 0;
     while position < raw.len() {
@@ -286,18 +305,27 @@ pub fn dechunk(raw: &[u8]) -> Vec<u8> {
             .map(|b| char::from(*b))
             .collect();
         let size_text = size_line.split(';').next().unwrap_or_default().trim();
-        let Ok(size) = usize::from_str_radix(size_text, 16) else {
-            return raw.to_vec();
-        };
+        if size_text.is_empty() || !size_text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(DechunkError::MalformedSize);
+        }
+        // Leading zeros are legal; anything that does not fit (or exceeds the cap) is refused.
+        let size = usize::from_str_radix(size_text, 16)
+            .ok()
+            .filter(|size| *size <= MAX_BODY_BYTES)
+            .ok_or(DechunkError::OversizedChunk)?;
         if size == 0 {
             break;
         }
         let start = line_end + 2;
-        let end = raw.len().min(start + size);
+        let end = start.saturating_add(size).min(raw.len());
         out.extend_from_slice(&raw[start..end]);
-        position = end + 2;
+        if out.len() >= MAX_BODY_BYTES {
+            out.truncate(MAX_BODY_BYTES);
+            break;
+        }
+        position = end.saturating_add(2);
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -345,10 +373,41 @@ mod tests {
     #[test]
     fn dechunks_truncated_bodies_best_effort() {
         assert_eq!(
-            dechunk(b"5\r\nhello\r\n6;x=y\r\n world\r\n0\r\n\r\n"),
+            dechunk(b"5\r\nhello\r\n6;x=y\r\n world\r\n0\r\n\r\n").unwrap(),
             b"hello world"
         );
-        assert_eq!(dechunk(b"5\r\nhel"), b"hel");
-        assert_eq!(dechunk(b"zz\r\nhello"), b"zz\r\nhello");
+        assert_eq!(dechunk(b"5\r\nhel").unwrap(), b"hel");
+        assert_eq!(dechunk(b"zz\r\nhello"), Err(DechunkError::MalformedSize));
+        assert_eq!(dechunk(b"+5\r\nhello"), Err(DechunkError::MalformedSize));
+    }
+
+    #[test]
+    fn refuses_chunk_sizes_that_overflow_or_exceed_the_cap() {
+        // Used to panic: `start + size` overflowed (or wrapped and sliced out of bounds).
+        for size in [
+            "ffffffffffffffff",
+            "fffffffffffffffff",
+            "1001",
+            "7fffffffffffffff",
+        ] {
+            let raw = format!("{size}\r\nhello\r\n0\r\n\r\n");
+            assert_eq!(
+                dechunk(raw.as_bytes()),
+                Err(DechunkError::OversizedChunk),
+                "{size}"
+            );
+        }
+        assert_eq!(dechunk(b"1000\r\nhello").unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_lying_chunk_size_keeps_the_raw_body_as_the_snippet() {
+        let raw =
+            b"HTTP/1.1 500 Oops\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nboom\r\n";
+        let mut stream: &[u8] = raw;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let response = read_response(&mut stream, deadline).await.unwrap();
+        assert_eq!(response.status, 500);
+        assert_eq!(response.body, "ffffffffffffffff\r\nboom\r\n");
     }
 }
