@@ -41,7 +41,9 @@ impl Metrics {
         }
     }
 
-    /// One finished HTTP request (Micrometer's `http.server.requests` tags).
+    /// One finished HTTP request (Micrometer's `http.server.requests` tags). `uri` must be a
+    /// route pattern or a fixed marker, never the raw path; `method` is normalised by
+    /// [`method_label`], so neither label grows with what unauthenticated clients send.
     pub fn record_request(&self, method: &str, uri: &str, status: u16, elapsed: Duration) {
         let outcome = match status {
             100..=199 => "INFORMATIONAL",
@@ -54,7 +56,7 @@ impl Metrics {
         let key = vec![
             ("error", "none".to_string()),
             ("exception", "none".to_string()),
-            ("method", method.to_string()),
+            ("method", method_label(method).to_string()),
             ("outcome", outcome.to_string()),
             ("status", status.to_string()),
             ("uri", uri.to_string()),
@@ -176,6 +178,18 @@ impl Metrics {
     }
 }
 
+/// The standard HTTP methods as sent; any other (made-up) method is `OTHER`.
+pub fn method_label(method: &str) -> &'static str {
+    const STANDARD: &[&str] = &[
+        "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH",
+    ];
+    STANDARD
+        .iter()
+        .find(|standard| **standard == method)
+        .copied()
+        .unwrap_or("OTHER")
+}
+
 /// Micrometer writes whole numbers as `1.0` and NaN as `NaN`.
 fn number(value: f64) -> String {
     if value.is_nan() {
@@ -236,5 +250,24 @@ mod tests {
         assert!(text.contains(
             "http_server_requests_seconds_count{error=\"none\",exception=\"none\",method=\"GET\",outcome=\"SUCCESS\",status=\"200\",uri=\"/api/v1/webhooks\"} 2"
         ));
+    }
+
+    #[test]
+    fn made_up_methods_share_one_series() {
+        let metrics = Metrics::new();
+        for method in ["FOO", "BAR", "get", "PROPFIND"] {
+            metrics.record_request(method, "UNKNOWN", 401, Duration::from_millis(1));
+        }
+        metrics.record_request("PATCH", "UNKNOWN", 401, Duration::from_millis(1));
+        let text = metrics.render(0.0);
+        assert!(text.contains(
+            "method=\"OTHER\",outcome=\"CLIENT_ERROR\",status=\"401\",uri=\"UNKNOWN\"} 4"
+        ));
+        assert!(text.contains("method=\"PATCH\""));
+        assert!(!text.contains("FOO"));
+        assert_eq!(
+            text.matches("http_server_requests_seconds_count").count(),
+            2
+        );
     }
 }

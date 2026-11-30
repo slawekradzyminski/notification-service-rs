@@ -423,3 +423,37 @@ async fn unknown_routes_and_methods_answer_in_the_api_shape() {
         json!({"message": "Method PATCH is not supported for this endpoint"})
     );
 }
+
+#[tokio::test]
+async fn request_metrics_label_routes_and_standard_methods_only() {
+    let app = TestApp::start().await;
+    let client = token("client", "ROLE_CLIENT");
+    for method in ["FOO", "BREW", "PROPFIND"] {
+        app.call(method, "/api/v1/webhooks/12/random-path-abc", None, None)
+            .await;
+    }
+    app.call("GET", "/api/v1/random-path-xyz", Some(&client), None)
+        .await;
+    app.call("GET", "/api/v1/webhooks/42", Some(&client), None)
+        .await;
+    let (status, _, body) = app.call("GET", "/actuator/prometheus", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = body.as_str().unwrap();
+    assert!(
+        text.contains(
+            "method=\"OTHER\",outcome=\"CLIENT_ERROR\",status=\"401\",uri=\"UNKNOWN\"} 3"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("uri=\"NOT_FOUND\""), "{text}");
+    assert!(text.contains("uri=\"/api/v1/webhooks/{id}\""), "{text}");
+    for raw in [
+        "FOO",
+        "BREW",
+        "PROPFIND",
+        "random-path",
+        "/api/v1/webhooks/42",
+    ] {
+        assert!(!text.contains(raw), "{raw} leaked into {text}");
+    }
+}
