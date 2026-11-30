@@ -116,14 +116,14 @@ pub struct Keys {
 pub fn keys() -> &'static Keys {
     static KEYS: OnceLock<Keys> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let mut rng = rsa::rand_core::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("RSA key");
+        let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("RSA key");
         let der = private.to_pkcs1_der().expect("DER");
         let public = private.to_public_key();
         let jwk = notification_service_rs::auth::rsa_jwk(
             KID,
-            &public.n().to_bytes_be(),
-            &public.e().to_bytes_be(),
+            // Big-endian without leading zeros, as JWK `n` and `e` require.
+            &public.n().to_be_bytes_trimmed_vartime(),
+            &public.e().to_be_bytes_trimmed_vartime(),
         );
         Keys {
             encoding: EncodingKey::from_rsa_der(der.as_bytes()),

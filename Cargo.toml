@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 aes-gcm = "0.11"
 axum = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 crc32fast = "1"
 fe2o3-amqp = "0.18"
@@ -39,14 +39,13 @@ tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 tower-http = { version = "0.6", default-features = false, features = ["catch-panic"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 webpki-roots = "1"
 
 [dev-dependencies]
 http-body-util = "0.1"
-rand_core = { version = "0.6", features = ["getrandom"] }
-rsa = { version = "0.9", features = ["pem"] }
+rsa = "0.10"
 tower = { version = "0.5", features = ["util"] }
 
 [lints.rust]
