@@ -26,8 +26,10 @@ mod tests {
     fn signature_depends_on_secret_timestamp_and_body() {
         // Reference value: printf '1794346833.{"a":1}' | openssl dgst -sha256 -hmac whsec_test
         let header = signature_header("whsec_test", 1_794_346_833, r#"{"a":1}"#);
-        assert!(header.starts_with("t=1794346833,v1="));
-        assert_eq!(header.len(), "t=1794346833,v1=".len() + 64);
+        assert_eq!(
+            header,
+            "t=1794346833,v1=9b45e1b0ef3e933c8d9e8d94394d6543a723cb5dfaa9ccbaa17af0f8869d370b"
+        );
         let base = signature("whsec_test", 1, "body");
         assert_ne!(base, signature("whsec_other", 1, "body"));
         assert_ne!(base, signature("whsec_test", 2, "body"));

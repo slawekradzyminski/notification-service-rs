@@ -135,4 +135,28 @@ mod tests {
         let other = Secrets::new("another-password", SALT).unwrap();
         assert!(other.reveal(&a).is_err());
     }
+
+    #[test]
+    fn decrypts_a_secret_stored_by_release_1_1_0() {
+        // Captured from release 1.1.0 (aes-gcm 0.11, pbkdf2 0.13, sha1 0.11) before the
+        // dependency bumps: rows already in the database must keep decrypting.
+        let stored = "1fd7e99bd800089574a1862966d8e680a4f454c8f11f19f6fc4f77a5c9c72134dfea0fc865855c\
+                      16883d355e65cb393d2182f12511edc84bba151b2562cbdf274c71a095db6cf1c3a6bae6d7ca\
+                      4235dfa0";
+        let secrets = Secrets::new("local-development-webhook-key-change-me", SALT).unwrap();
+        assert_eq!(
+            secrets.reveal(stored).unwrap(),
+            "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+    }
+
+    #[test]
+    fn tokens_are_unpadded_base64url() {
+        let bytes: Vec<u8> = (0..32).collect();
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode(bytes),
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+        assert_eq!(URL_SAFE_NO_PAD.encode([0xfb, 0xff]), "-_8");
+    }
 }
