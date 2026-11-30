@@ -68,7 +68,7 @@ pub fn start(events: &Arc<Events>, config: &BrokerConfig, address: &str, concurr
                             if !reported {
                                 tracing::warn!(
                                     "Event broker listener on {queue} lost its connection ({error}); \
-                                 reconnecting every {} s",
+                                     reconnecting every {} s",
                                     RECOVERY_INTERVAL.as_secs()
                                 );
                                 reported = true;
