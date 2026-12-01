@@ -45,4 +45,30 @@ mod tests {
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
     }
+
+    #[test]
+    fn signatures_are_64_lower_case_hex_digits() {
+        for (secret, body) in [("", ""), ("whsec_ü", "😀"), ("k", &"x".repeat(10_000))] {
+            let value = signature(secret, 0, body);
+            assert_eq!(value.len(), 64);
+            assert!(
+                value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
+        }
+    }
+
+    #[test]
+    fn the_header_carries_negative_and_large_timestamps_verbatim() {
+        assert!(signature_header("k", -1, "b").starts_with("t=-1,v1="));
+        assert!(signature_header("k", i64::MAX, "b").starts_with("t=9223372036854775807,v1="));
+    }
+
+    #[test]
+    fn the_timestamp_is_part_of_the_signed_text() {
+        // "1" + "." + "2.x" and "12" + "." + "x" are different texts.
+        assert_ne!(signature("k", 1, "2.x"), signature("k", 12, "x"));
+        assert_eq!(signature("k", 1, "2.x"), signature("k", 1, "2.x"));
+    }
 }

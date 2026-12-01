@@ -251,4 +251,131 @@ mod tests {
         assert_eq!(paging(-3, 500), (0, 100));
         assert_eq!(paging(2, 0), (2, 1));
     }
+
+    use chrono::TimeZone;
+
+    fn subscription(events: &str) -> Subscription {
+        let at = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        Subscription {
+            id: 7,
+            username: "client".into(),
+            url: "https://example.com/hook".into(),
+            description: None,
+            events: events.into(),
+            secret: "enc".into(),
+            active: true,
+            consecutive_failures: 0,
+            disabled_reason: None,
+            created_at: at,
+            updated_at: at + chrono::Duration::milliseconds(5),
+        }
+    }
+
+    #[test]
+    fn event_lists_are_trimmed_and_skip_blanks() {
+        let subscription = subscription(" order.paid, ,order.created,");
+        assert_eq!(subscription.event_list(), ["order.paid", "order.created"]);
+        assert!(subscription.subscribes_to("order.created"));
+        assert!(!subscription.subscribes_to("order"));
+        assert!(!subscription.subscribes_to(""));
+        assert_eq!(self::subscription("").event_list(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn subscription_json_hides_the_secret_unless_revealed() {
+        let hidden =
+            serde_json::to_string(&SubscriptionDto::from(&subscription("order.paid"), None))
+                .unwrap();
+        assert_eq!(
+            hidden,
+            r#"{"id":7,"username":"client","url":"https://example.com/hook","description":null,"events":["order.paid"],"active":true,"consecutiveFailures":0,"disabledReason":null,"createdAt":"2026-11-10T12:00:00Z","updatedAt":"2026-11-10T12:00:00.005Z"}"#
+        );
+        let revealed = SubscriptionDto::from(&subscription("order.paid"), Some("whsec_x".into()));
+        let json = serde_json::to_value(&revealed).unwrap();
+        assert_eq!(json["secret"], "whsec_x");
+        assert!(!hidden.contains("enc"), "the stored secret never leaks");
+    }
+
+    #[test]
+    fn delivery_json_writes_missing_values_as_null() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        let delivery = Delivery {
+            id: uuid::Uuid::nil(),
+            subscription_id: 7,
+            event_id: uuid::Uuid::nil(),
+            event_type: "order.paid".into(),
+            payload: "{}".into(),
+            status: PENDING.into(),
+            attempts: 0,
+            next_attempt_at: None,
+            last_status_code: None,
+            last_error: None,
+            response_snippet: None,
+            duration_ms: None,
+            created_at: at,
+            delivered_at: None,
+            request_id: Some("r".into()),
+            traceparent: None,
+        };
+        let json = serde_json::to_string(&DeliveryDto::from(&delivery)).unwrap();
+        assert_eq!(
+            json,
+            r#"{"id":"00000000-0000-0000-0000-000000000000","subscriptionId":7,"eventId":"00000000-0000-0000-0000-000000000000","eventType":"order.paid","status":"PENDING","attempts":0,"nextAttemptAt":null,"lastStatusCode":null,"lastError":null,"responseSnippet":null,"durationMs":null,"payload":"{}","createdAt":"2026-11-10T12:00:00Z","deliveredAt":null}"#
+        );
+    }
+
+    #[test]
+    fn inboxes_are_shown_with_their_inbox_url() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        let inbox = Inbox {
+            id: 1,
+            token: "tok".into(),
+            username: "client".into(),
+            created_at: at,
+        };
+        assert_eq!(
+            serde_json::to_string(&InboxDto::from(&inbox)).unwrap(),
+            r#"{"token":"tok","url":"inbox://tok","createdAt":"2026-11-10T12:00:00Z"}"#
+        );
+    }
+
+    #[test]
+    fn pages_serialize_in_camel_case() {
+        assert_eq!(
+            serde_json::to_string(&Page::new(vec!["a"], 1, 1, 3)).unwrap(),
+            r#"{"content":["a"],"pageNumber":1,"pageSize":1,"totalElements":3,"totalPages":3}"#
+        );
+    }
+
+    #[test]
+    fn page_totals_round_up() {
+        assert_eq!(Page::<i32>::new(vec![], 0, 1, 1).total_pages, 1);
+        assert_eq!(Page::<i32>::new(vec![], 0, 100, 100).total_pages, 1);
+        assert_eq!(Page::<i32>::new(vec![], 0, 100, 101).total_pages, 2);
+        assert_eq!(Page::<i32>::new(vec![], 0, 0, 5).total_pages, 1);
+    }
+
+    #[test]
+    fn paging_clamps_extremes() {
+        assert_eq!(paging(i32::MIN, i32::MIN), (0, 1));
+        assert_eq!(paging(i32::MAX, i32::MAX), (i64::from(i32::MAX), 100));
+        assert_eq!(paging(5, 50), (5, 50));
+        assert_eq!(paging(0, 100), (0, 100));
+        assert_eq!(paging(0, 1), (0, 1));
+    }
+
+    #[test]
+    fn inbox_tokens_handle_short_and_multibyte_urls() {
+        assert_eq!(inbox_token("inbox://"), Some(""));
+        assert_eq!(inbox_token(""), None);
+        assert_eq!(inbox_token("inbøx://x"), None);
+        assert_eq!(inbox_token("ïnbox://x"), None);
+        assert_eq!(inbox_token("InBoX://tök"), Some("tök"));
+        assert_eq!(inbox_token(" inbox://x"), None);
+    }
+
+    #[test]
+    fn delivery_statuses_are_the_three_states() {
+        assert_eq!(DELIVERY_STATUSES, ["PENDING", "DELIVERED", "FAILED"]);
+    }
 }

@@ -437,4 +437,314 @@ mod tests {
         assert_eq!(ok.events, [Some("order.created".to_string()), None]);
         assert_eq!(ok.active, Some(true));
     }
+
+    fn message(error: ApiError) -> String {
+        match error {
+            ApiError::Fields(fields) => fields[0].1.clone(),
+            ApiError::Message(_, message) => message,
+            ApiError::Internal(cause) => panic!("{cause}"),
+        }
+    }
+
+    #[test]
+    fn whole_numbers_accept_signs_and_hex() {
+        assert_eq!(whole::<i64>("id", "-5").unwrap(), -5);
+        assert_eq!(whole::<i64>("id", "+7").unwrap(), 7);
+        assert_eq!(whole::<i64>("id", "#ff").unwrap(), 255);
+        assert_eq!(whole::<i64>("id", "0X1A").unwrap(), 26);
+        assert_eq!(whole::<i64>("id", "-0x10").unwrap(), -16);
+        assert_eq!(whole::<i64>("id", "007").unwrap(), 7);
+    }
+
+    #[test]
+    fn whole_numbers_reject_what_spring_rejects() {
+        for bad in [
+            "", " ", "-", "+", "0x", "#", "1_000", "1.0", "1e3", "+-1", "--1", "١", "0xg", "12a",
+        ] {
+            assert!(whole::<i64>("id", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn whole_numbers_respect_the_target_range() {
+        assert_eq!(whole::<i64>("id", "9223372036854775807").unwrap(), i64::MAX);
+        assert_eq!(
+            whole::<i64>("id", "-9223372036854775808").unwrap(),
+            i64::MIN
+        );
+        assert!(whole::<i64>("id", "9223372036854775808").is_err());
+        assert!(whole::<i32>("page", "2147483648").is_err());
+        assert!(whole::<u32>("size", "-1").is_err());
+        assert!(whole::<i64>("id", &"9".repeat(50)).is_err(), "beyond i128");
+    }
+
+    #[test]
+    fn echoed_values_are_cut_at_100_characters_not_bytes() {
+        let exactly = "é".repeat(100);
+        assert_eq!(
+            message(whole::<i64>("id", &exactly).unwrap_err()),
+            format!("Invalid id '{exactly}': must be a whole number")
+        );
+        let longer = "é".repeat(101);
+        assert_eq!(
+            message(uuid("id", &longer).unwrap_err()),
+            format!("Invalid id '{exactly}...': must be a valid UUID")
+        );
+    }
+
+    #[test]
+    fn int_parameters_default_when_missing_or_blank() {
+        let query = query_pairs(Some("page=%20%20&size=+3+&size=9&bad=x"));
+        assert_eq!(int_param(&query, "missing", 7).unwrap(), 7);
+        assert_eq!(int_param(&query, "page", 7).unwrap(), 7);
+        assert_eq!(int_param(&query, "size", 7).unwrap(), 3, "first value wins");
+        assert_eq!(
+            message(int_param(&query, "bad", 0).unwrap_err()),
+            "Invalid bad 'x': must be a whole number"
+        );
+    }
+
+    #[test]
+    fn uuids_are_trimmed_and_case_insensitive() {
+        let expected = uuid::uuid!("6a1f0f57-0f7c-4bb4-8a43-2f9d8f7e8c11");
+        assert_eq!(
+            uuid("id", " 6A1F0F57-0F7C-4BB4-8A43-2F9D8F7E8C11 ").unwrap(),
+            expected
+        );
+        assert!(uuid("id", "").is_err());
+        assert!(uuid("id", "6a1f0f57-0f7c-4bb4-8a43-2f9d8f7e8c1").is_err());
+    }
+
+    #[test]
+    fn enum_parameters_are_exact_after_trimming() {
+        let allowed = ["PENDING", "DELIVERED", "FAILED"];
+        let query = query_pairs(Some("a=+FAILED+&b=&c=Failed"));
+        assert_eq!(enum_param(&query, "a", &allowed).unwrap(), Some("FAILED"));
+        assert_eq!(enum_param(&query, "b", &allowed).unwrap(), None);
+        assert_eq!(enum_param(&query, "zzz", &allowed).unwrap(), None);
+        assert!(enum_param(&query, "c", &allowed).is_err());
+    }
+
+    #[test]
+    fn query_strings_are_split_and_decoded() {
+        assert_eq!(query_pairs(None), [] as [(String, String); 0]);
+        assert_eq!(query_pairs(Some("")), [] as [(String, String); 0]);
+        assert_eq!(
+            query_pairs(Some("a=1&&b&q=a+b%20c&p=%2B&e=x=y")),
+            [
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), String::new()),
+                ("q".to_string(), "a b c".to_string()),
+                ("p".to_string(), "+".to_string()),
+                ("e".to_string(), "x=y".to_string()),
+            ]
+        );
+        assert_eq!(
+            query_pairs(Some("na%6De=v")),
+            [("name".to_string(), "v".to_string())]
+        );
+    }
+
+    #[test]
+    fn percent_decoding_keeps_invalid_escapes() {
+        assert_eq!(decode("%C3%A9t%c3%a9"), "été");
+        assert_eq!(decode("100%"), "100%");
+        assert_eq!(decode("%4"), "%4");
+        assert_eq!(decode("%zz%41"), "%zzA");
+        assert_eq!(decode("%FF"), "\u{FFFD}");
+        assert_eq!(decode("plain"), "plain");
+    }
+
+    fn with_content_type(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, value.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn json_and_json_suffixed_content_types_are_accepted() {
+        for content_type in [
+            "application/json; charset=utf-8",
+            "APPLICATION/JSON",
+            "application/problem+json",
+            "application/vnd.api+json;v=1",
+        ] {
+            assert_eq!(
+                json_body(&with_content_type(content_type), b"[1]").unwrap(),
+                json!([1]),
+                "{content_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_content_types_are_415() {
+        for (content_type, shown) in [
+            ("text/json", "text/json"),
+            ("Text/Plain; charset=x", "text/plain"),
+            ("json", "(none)"),
+            ("", "(none)"),
+        ] {
+            let error = json_body(&with_content_type(content_type), b"{}").unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    ApiError::Message(StatusCode::UNSUPPORTED_MEDIA_TYPE, _)
+                ),
+                "{content_type}"
+            );
+            assert_eq!(
+                message(error),
+                format!("Content type {shown} is not supported")
+            );
+        }
+    }
+
+    #[test]
+    fn blank_bodies_are_missing_and_scalars_are_values() {
+        assert_eq!(
+            message(json_body(&json_headers(), b"").unwrap_err()),
+            MISSING
+        );
+        assert_eq!(
+            message(json_body(&json_headers(), b" \n\t").unwrap_err()),
+            MISSING
+        );
+        assert_eq!(
+            message(json_body(&json_headers(), b"  null  ").unwrap_err()),
+            MISSING
+        );
+        assert_eq!(json_body(&json_headers(), b"\"s\"").unwrap(), json!("s"));
+        assert_eq!(
+            message(json_body(&json_headers(), b"\xff\xfe").unwrap_err()),
+            MALFORMED
+        );
+        assert!(matches!(
+            json_body(&HeaderMap::new(), b"  ").unwrap_err(),
+            ApiError::Message(StatusCode::UNSUPPORTED_MEDIA_TYPE, _)
+        ));
+    }
+
+    fn valid(extra: &Value) -> Value {
+        let mut body = json!({"url": "https://example.com/hook", "events": ["order.paid"]});
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    }
+
+    #[test]
+    fn active_is_read_only_on_update() {
+        let body = valid(&json!({"active": "maybe"}));
+        assert_eq!(subscription_request(&body, false).unwrap().active, None);
+        for (value, expected) in [
+            (json!(false), Some(false)),
+            (json!(" FALSE "), Some(false)),
+            (json!("True"), Some(true)),
+            (json!(""), None),
+            (json!(null), None),
+            (json!(0), Some(false)),
+            (json!(1), Some(true)),
+        ] {
+            let body = valid(&json!({ "active": value.clone() }));
+            assert_eq!(
+                subscription_request(&body, true).unwrap().active,
+                expected,
+                "{value}"
+            );
+        }
+        for value in [json!(2), json!(1.0), json!("yes"), json!([]), json!({})] {
+            let body = valid(&json!({ "active": value.clone() }));
+            assert!(subscription_request(&body, true).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn scalars_are_coerced_to_strings() {
+        let request = subscription_request(
+            &valid(
+                &serde_json::from_str(
+                    r#"{"url": true, "description": 1.50, "events": [7, "order.paid"]}"#,
+                )
+                .unwrap(),
+            ),
+            false,
+        )
+        .unwrap();
+        assert_eq!(request.url, "true");
+        assert_eq!(request.description.as_deref(), Some("1.50"));
+        assert_eq!(
+            request.events,
+            [Some("7".to_string()), Some("order.paid".to_string())]
+        );
+    }
+
+    #[test]
+    fn non_scalar_event_items_name_their_index() {
+        assert_eq!(
+            fields(
+                subscription_request(&valid(&json!({"events": ["a", {"x": 1}]})), false)
+                    .unwrap_err()
+            ),
+            [("events[1]".to_string(), "Must be a string".to_string())]
+        );
+    }
+
+    #[test]
+    fn lengths_are_counted_in_utf16_units() {
+        let ok = |extra: Value| subscription_request(&valid(&extra), false).is_ok();
+        assert!(ok(json!({"url": "x".repeat(2048)})));
+        assert!(ok(json!({"url": "😀".repeat(1024)})));
+        assert!(!ok(json!({"url": "😀".repeat(1025)})));
+        assert!(ok(json!({"url": "é".repeat(2048)})));
+        assert!(ok(json!({"description": "d".repeat(255)})));
+        assert!(!ok(json!({"description": "😀".repeat(128)})));
+        assert!(ok(json!({"description": null})));
+        assert!(ok(json!({"description": ""})));
+    }
+
+    #[test]
+    fn at_most_20_event_types_are_allowed() {
+        let events = |count: usize| json!({"events": vec!["order.paid"; count]});
+        assert!(subscription_request(&valid(&events(20)), false).is_ok());
+        assert_eq!(
+            fields(subscription_request(&valid(&events(21)), false).unwrap_err()),
+            [(
+                "events".to_string(),
+                "At most 20 event types are allowed".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn missing_values_are_listed_before_wrong_lengths() {
+        assert_eq!(
+            fields(
+                subscription_request(&json!({"url": "x".repeat(2049), "events": null}), false)
+                    .unwrap_err()
+            ),
+            [
+                (
+                    "events".to_string(),
+                    "At least one event type is required".to_string()
+                ),
+                (
+                    "url".to_string(),
+                    "URL must be at most 2048 characters".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            fields(subscription_request(&json!({}), false).unwrap_err()).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let request =
+            subscription_request(&valid(&json!({"secret": "x", "id": 5})), false).unwrap();
+        assert_eq!(request.url, "https://example.com/hook");
+        assert_eq!(request.description, None);
+    }
 }

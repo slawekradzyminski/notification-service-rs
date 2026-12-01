@@ -125,4 +125,51 @@ mod tests {
                 .starts_with("Unknown event type ''.")
         );
     }
+
+    #[test]
+    fn wire_names_are_the_feed_types_without_ping() {
+        let names = wire_names();
+        assert_eq!(names.len(), 8);
+        assert!(!names.iter().any(|name| name == PING));
+        assert_eq!(names.first().map(String::as_str), Some("order.created"));
+    }
+
+    #[test]
+    fn every_type_has_a_description() {
+        for event_type in all() {
+            assert!(!event_type.description.is_empty(), "{}", event_type.name);
+        }
+        assert_eq!(
+            serde_json::to_string(&all().last().unwrap()).unwrap(),
+            r#"{"name":"webhook.ping","description":"Sent by POST /api/v1/webhooks/{id}/test"}"#
+        );
+    }
+
+    #[test]
+    fn ping_can_be_subscribed_and_an_empty_list_is_empty() {
+        assert_eq!(normalize(&[Some(PING.into())]).unwrap(), [PING]);
+        assert_eq!(normalize(&[]).unwrap(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn names_are_case_sensitive() {
+        assert!(normalize(&[Some("Order.Created".into())]).is_err());
+        assert!(normalize(&[Some("ORDER.PAID".into())]).is_err());
+    }
+
+    #[test]
+    fn the_first_unknown_name_is_reported_with_the_full_list() {
+        let error = normalize(&[
+            Some("order.paid".into()),
+            Some(" nope ".into()),
+            Some("other".into()),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "Unknown event type 'nope'. Allowed: order.created, order.paid, order.cancelled, \
+             shipment.shipped, shipment.delivered, refund.booked, payment.failed, \
+             order.reservation-expired, webhook.ping"
+        );
+    }
 }

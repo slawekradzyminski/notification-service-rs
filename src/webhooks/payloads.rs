@@ -125,4 +125,82 @@ mod tests {
         let whole = Utc.timestamp_opt(1_794_346_833, 0).unwrap();
         assert!(ping(&id, &whole, 7).contains(r#""createdAt":"2026-11-10T21:40:33Z""#));
     }
+
+    #[test]
+    fn only_top_level_data_keys_are_sorted() {
+        let data = json!({"z": {"b": 1, "a": 2}, "a": 0});
+        assert!(
+            for_event(&event(Some(data)))
+                .unwrap()
+                .ends_with(r#""data":{"a":0,"z":{"b":1,"a":2}}}"#)
+        );
+    }
+
+    #[test]
+    fn offsets_become_utc_and_sub_milliseconds_are_dropped() {
+        let mut shifted = event(None);
+        shifted.occurred_at = Some("2026-11-10T21:40:33.120999+01:00".into());
+        assert!(
+            for_event(&shifted)
+                .unwrap()
+                .contains(r#""createdAt":"2026-11-10T20:40:33.120Z""#)
+        );
+    }
+
+    #[test]
+    fn exponent_decimals_are_written_plain() {
+        let data: Value = serde_json::from_str(r#"{"amount":1.5E1,"tax":2E-2}"#).unwrap();
+        assert!(
+            for_event(&event(Some(data)))
+                .unwrap()
+                .ends_with(r#""data":{"amount":15,"tax":0.02}}"#)
+        );
+    }
+
+    #[test]
+    fn unicode_data_is_kept_verbatim() {
+        let body = for_event(&event(Some(json!({"name": "Zażółć 😀"})))).unwrap();
+        assert!(body.contains(r#""name":"Zażółć 😀""#), "{body}");
+    }
+
+    #[test]
+    fn each_required_field_is_checked() {
+        let mut no_type = event(None);
+        no_type.event_type = None;
+        assert_eq!(
+            for_event(&no_type).unwrap_err(),
+            "Feed event lacks id, type or occurredAt"
+        );
+        let mut no_time = event(None);
+        no_time.occurred_at = None;
+        assert!(for_event(&no_time).is_err());
+        let mut bad_time = event(None);
+        bad_time.occurred_at = Some("yesterday".into());
+        assert_eq!(
+            for_event(&bad_time).unwrap_err(),
+            "Text 'yesterday' could not be parsed"
+        );
+        for data in [json!("text"), json!(1), json!(true)] {
+            assert_eq!(
+                for_event(&event(Some(data))).unwrap_err(),
+                "Feed event data is not an object"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_event_always_gives_the_same_bytes() {
+        let data = json!({"b": 1, "a": [1, 2]});
+        assert_eq!(
+            for_event(&event(Some(data.clone()))).unwrap(),
+            for_event(&event(Some(data))).unwrap()
+        );
+    }
+
+    #[test]
+    fn bodies_are_valid_json_with_four_fields() {
+        let body: Value = serde_json::from_str(&for_event(&event(None)).unwrap()).unwrap();
+        let keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["id", "type", "createdAt", "data"]);
+    }
 }

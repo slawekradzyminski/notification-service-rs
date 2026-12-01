@@ -204,4 +204,84 @@ mod tests {
         limiter.check_test("c").unwrap();
         assert_eq!(limiter.tracked(), 1);
     }
+
+    #[test]
+    fn the_window_is_fixed_from_the_first_call() {
+        let (limiter, clock) = limiter(true, 100);
+        limiter.check_test("alice").unwrap();
+        clock.advance(chrono::Duration::seconds(30));
+        limiter.check_test("alice").unwrap();
+        clock.advance(chrono::Duration::milliseconds(29_999));
+        assert!(
+            limiter.check_test("alice").is_err(),
+            "59.999 s after the first call"
+        );
+        clock.advance(chrono::Duration::milliseconds(1));
+        assert!(limiter.check_test("alice").is_ok(), "a new window");
+        assert!(limiter.check_test("alice").is_ok());
+        assert!(limiter.check_test("alice").is_err());
+    }
+
+    #[test]
+    fn blocked_calls_answer_429_with_the_backends_message() {
+        let (limiter, _) = limiter(true, 100);
+        limiter.check_test("alice").unwrap();
+        limiter.check_test("alice").unwrap();
+        for _ in 0..3 {
+            assert!(matches!(
+                limiter.check_test("alice").unwrap_err(),
+                ApiError::Message(StatusCode::TOO_MANY_REQUESTS, message)
+                    if message == RATE_LIMIT_MESSAGE
+            ));
+        }
+    }
+
+    #[test]
+    fn test_and_redeliver_have_separate_counters() {
+        let (limiter, _) = limiter(true, 100);
+        limiter.check_test("alice").unwrap();
+        limiter.check_test("alice").unwrap();
+        assert!(limiter.check_test("alice").is_err());
+        for _ in 0..20 {
+            assert!(limiter.check_redeliver("alice").is_ok());
+        }
+        assert!(limiter.check_redeliver("alice").is_err());
+    }
+
+    #[test]
+    fn allowed_and_blocked_calls_are_counted() {
+        let (limiter, _) = limiter(true, 100);
+        for _ in 0..4 {
+            let _ = limiter.check_redeliver("bob");
+        }
+        let tags = [
+            ("endpoint", REDELIVER_ENDPOINT.to_string()),
+            ("key_type", "username".to_string()),
+        ];
+        let allowed = limiter
+            .metrics
+            .counter("security_rate_limit_allowed_total", &tags);
+        assert!((allowed - 4.0).abs() < f64::EPSILON);
+        let blocked = limiter
+            .metrics
+            .counter("security_rate_limit_blocked_total", &tags);
+        assert!(blocked.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_full_map_drops_only_idle_windows_first() {
+        let (limiter, clock) = limiter(true, 2);
+        limiter.check_test("a").unwrap();
+        clock.advance(chrono::Duration::hours(2));
+        limiter.check_test("b").unwrap();
+        limiter.check_test("c").unwrap();
+        assert_eq!(limiter.tracked(), 2, "idle a dropped, b and c kept");
+    }
+
+    #[test]
+    fn disabled_limiters_track_nothing() {
+        let (limiter, _) = limiter(false, 100);
+        limiter.check_test("alice").unwrap();
+        assert_eq!(limiter.tracked(), 0);
+    }
 }

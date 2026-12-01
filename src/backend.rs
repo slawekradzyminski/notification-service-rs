@@ -383,4 +383,115 @@ mod tests {
         assert_eq!(data.to_string(), r#"{"totalAmount":40.00,"orderId":101}"#);
         assert!(page.events[0].request_id.is_none());
     }
+
+    #[test]
+    fn standard_client_statuses_keep_their_reason() {
+        for (status, reason) in [
+            (403, "Forbidden"),
+            (418, "I'm a teapot"),
+            (422, "Unprocessable Entity"),
+            (429, "Too Many Requests"),
+        ] {
+            let error = BackendError::from_response(status, b"");
+            assert_eq!(error.status.as_u16(), status);
+            assert_eq!(error.message, reason);
+            assert!(!error.is_transient());
+        }
+    }
+
+    #[test]
+    fn statuses_outside_4xx_are_unavailable() {
+        for status in [100, 200, 302, 399, 599, 600] {
+            let error = BackendError::from_response(status, br#"{"message":"m"}"#);
+            assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE, "{status}");
+            assert_eq!(error.backend_status, status);
+        }
+        assert!(!BackendError::from_response(302, b"").is_transient());
+        assert!(BackendError::from_response(599, b"").is_transient());
+    }
+
+    #[test]
+    fn only_a_top_level_string_message_is_used() {
+        assert_eq!(
+            BackendError::from_response(400, br#"{"error":{"message":"deep"}}"#).message,
+            "Bad Request"
+        );
+        assert_eq!(
+            BackendError::from_response(400, b"null").message,
+            "Bad Request"
+        );
+        assert_eq!(
+            BackendError::from_response(400, r#"{"message":"Zażółć"}"#.as_bytes()).message,
+            "Zażółć"
+        );
+        assert_eq!(
+            BackendError::from_response(400, br#"{"message":" padded "}"#).message,
+            " padded "
+        );
+    }
+
+    #[test]
+    fn query_values_are_percent_encoded() {
+        assert_eq!(encode_query("order.created"), "order.created");
+        assert_eq!(encode_query("a-b_c~d"), "a-b_c~d");
+        assert_eq!(encode_query("a b,c&d=e"), "a%20b%2Cc%26d%3De");
+        assert_eq!(encode_query("é"), "%C3%A9");
+        assert_eq!(encode_query(""), "");
+    }
+
+    #[test]
+    fn feed_pages_tolerate_nulls_and_missing_fields() {
+        let page: EventFeedPage = serde_json::from_str(r#"{"events":null}"#).unwrap();
+        assert_eq!(page.events, [] as [FeedEvent; 0]);
+        assert_eq!(page.next_cursor, 0);
+        assert!(!page.has_more);
+        let event: FeedEvent = serde_json::from_str(r#"{"type":null}"#).unwrap();
+        assert_eq!(event.type_name(), "");
+        assert_eq!(event.sequence, 0);
+        let event: FeedEvent = serde_json::from_str(r#"{"type":"order.paid","extra":1}"#).unwrap();
+        assert_eq!(event.type_name(), "order.paid");
+    }
+
+    #[test]
+    fn exports_with_null_lists_are_empty() {
+        let export: WebhookExport =
+            serde_json::from_str(r#"{"subscriptions":null,"inboxes":null}"#).unwrap();
+        assert!(export.is_empty());
+        let export: WebhookExport = serde_json::from_str(
+            r#"{"inboxes":[{"token":"t","username":"u","createdAt":"2026-11-10T12:00:00Z"}]}"#,
+        )
+        .unwrap();
+        assert!(!export.is_empty());
+        assert_eq!(export.inboxes[0].token.as_deref(), Some("t"));
+        assert!(export.inboxes[0].created_at.is_some());
+    }
+
+    #[test]
+    fn exported_subscriptions_read_camel_case_fields() {
+        let subscription: ExportedSubscription = serde_json::from_str(
+            r#"{"id":5,"events":["order.paid"],"active":false,"consecutiveFailures":3,
+                "updatedAt":"2026-11-10T12:00:00.5+01:00","secret":null}"#,
+        )
+        .unwrap();
+        assert_eq!(subscription.id, Some(5));
+        assert_eq!(subscription.active, Some(false));
+        assert_eq!(subscription.consecutive_failures, Some(3));
+        assert_eq!(
+            subscription.updated_at.map(|at| crate::json::instant(&at)),
+            Some("2026-11-10T11:00:00.500Z".to_string())
+        );
+        assert!(subscription.secret.is_none());
+    }
+
+    #[test]
+    fn jwks_read_the_use_field_and_null_keys() {
+        let set: JwkSet = serde_json::from_str(
+            r#"{"keys":[{"kty":"RSA","kid":"k1","use":"sig","alg":"RS256","n":"AQ","e":"AQAB"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(set.keys[0].use_.as_deref(), Some("sig"));
+        assert_eq!(set.keys[0].kid.as_deref(), Some("k1"));
+        let empty: JwkSet = serde_json::from_str(r#"{"keys":null}"#).unwrap();
+        assert!(empty.keys.is_empty());
+    }
 }
