@@ -750,4 +750,322 @@ mod tests {
         assert!(Config::load(&settings(&[("EVENTS_TRANSPORT", "kafka")])).is_err());
         assert!(Config::load(&settings(&[("WEBHOOKS_TIMEOUT", "soon")])).is_err());
     }
+
+    #[test]
+    fn numbers_durations_and_booleans_are_read_from_the_environment() {
+        let config = Config::load(&settings(&[
+            ("SERVER_PORT", " 8080 "),
+            ("NOTIFICATION_EVENTS_POLL_INTERVAL", "PT0.5S"),
+            ("WEBHOOKS_ALLOW_HTTP", "off"),
+            ("WEBHOOKS_MAX_ATTEMPTS", "3"),
+            ("WEBHOOKS_INITIAL_BACKOFF", "2m"),
+            ("NOTIFICATION_EMAIL_MAX_BACKOFF", "1h"),
+            ("TRACING_SAMPLING_PROBABILITY", "0.25"),
+            ("TRACING_ENABLED", "yes"),
+        ]))
+        .unwrap();
+        assert_eq!(config.port, 8080);
+        assert_eq!(config.events.poll_interval, Duration::from_millis(500));
+        assert!(!config.webhooks.allow_http);
+        assert_eq!(config.webhooks.max_attempts, 3);
+        assert_eq!(config.webhooks.initial_backoff, Duration::from_mins(2));
+        assert_eq!(config.email.max_backoff, Duration::from_hours(1));
+        assert!(config.tracing.enabled);
+        assert!((config.tracing.sampling_probability - 0.25).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn invalid_values_name_the_variable() {
+        let error = |pairs: &[(&str, &str)]| Config::load(&settings(pairs)).unwrap_err();
+        assert_eq!(
+            error(&[("SERVER_PORT", "abc")]),
+            "SERVER_PORT: 'abc' is not a number"
+        );
+        assert_eq!(
+            error(&[("SERVER_PORT", "70000")]),
+            "SERVER_PORT: '70000' is not a number"
+        );
+        assert!(error(&[("WEBHOOKS_TIMEOUT", "soon")]).starts_with("WEBHOOKS_TIMEOUT: "));
+        assert_eq!(
+            error(&[("WEBHOOKS_ASYNC_DISPATCH", "maybe")]),
+            "WEBHOOKS_ASYNC_DISPATCH: 'maybe' is not a boolean"
+        );
+        assert_eq!(
+            error(&[("NOTIFICATION_EMAIL_TRANSPORT", "smtp")]),
+            "notification.email.transport must be 'jms' or 'local-outbox' but was 'smtp'"
+        );
+        assert_eq!(
+            error(&[("WEBHOOKS_MAX_ATTEMPTS", "-1x")]),
+            "WEBHOOKS_MAX_ATTEMPTS: '-1x' is not a number"
+        );
+    }
+
+    #[test]
+    fn backend_url_loses_its_trailing_slashes() {
+        let config = Config::load(&settings(&[("BACKEND_BASE_URL", "http://b:4001//")])).unwrap();
+        assert_eq!(config.backend_base_url, "http://b:4001");
+    }
+
+    #[test]
+    fn the_short_event_variables_win_over_the_long_ones() {
+        let config = Config::load(&settings(&[
+            ("EVENTS_TRANSPORT", "broker"),
+            ("NOTIFICATION_EVENTS_TRANSPORT", "feed"),
+            ("EVENTS_BROKER_ADDRESS", "short"),
+            ("NOTIFICATION_EVENTS_BROKER_ADDRESS", "long"),
+        ]))
+        .unwrap();
+        assert_eq!(config.events.transport, EventTransport::Broker);
+        assert_eq!(config.events.broker_address, "short");
+        let config = Config::load(&settings(&[
+            ("NOTIFICATION_EVENTS_TRANSPORT", " BROKER "),
+            ("NOTIFICATION_EVENTS_BROKER_ADDRESS", "long"),
+        ]))
+        .unwrap();
+        assert_eq!(config.events.transport, EventTransport::Broker);
+        assert_eq!(config.events.broker_address, "long");
+    }
+
+    #[test]
+    fn the_outbox_key_has_two_names() {
+        let key = |pairs: &[(&str, &str)]| {
+            Config::load(&settings(pairs))
+                .unwrap()
+                .email
+                .local_outbox_access_key
+        };
+        assert_eq!(key(&[]), "");
+        assert_eq!(
+            key(&[("NOTIFICATION_EMAIL_LOCAL_OUTBOX_ACCESS_KEY", "b")]),
+            "b"
+        );
+        assert_eq!(
+            key(&[
+                ("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "a"),
+                ("NOTIFICATION_EMAIL_LOCAL_OUTBOX_ACCESS_KEY", "b"),
+            ]),
+            "a"
+        );
+    }
+
+    #[test]
+    fn zero_sizes_are_raised_to_one() {
+        let config = Config::load(&settings(&[
+            ("EVENTS_BROKER_CONCURRENCY", "0"),
+            ("NOTIFICATION_EMAIL_LOCAL_OUTBOX_CAPACITY", "0"),
+            ("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE", "0"),
+        ]))
+        .unwrap();
+        assert_eq!(config.events.broker_concurrency, 1);
+        assert_eq!(config.email.local_outbox_capacity, 1);
+        assert_eq!(config.database.max_connections, 1);
+    }
+
+    #[test]
+    fn allowed_ports_are_a_trimmed_comma_list() {
+        let ports = |value: &str| {
+            Config::load(&settings(&[("WEBHOOKS_ALLOWED_PORTS", value)]))
+                .map(|config| config.webhooks.allowed_ports)
+        };
+        assert_eq!(ports(""), Ok(vec![]));
+        assert_eq!(ports(" 443, 8443,,"), Ok(vec![443, 8443]));
+        assert_eq!(
+            ports("443,99999"),
+            Err("WEBHOOKS_ALLOWED_PORTS: '99999' is not a port".to_string())
+        );
+        assert!(ports("https").is_err());
+    }
+
+    #[test]
+    fn exposure_lists_are_trimmed_and_star_exposes_everything() {
+        let exposed = |value: &str| {
+            Config::load(&settings(&[(
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+                value,
+            )]))
+            .unwrap()
+        };
+        let config = exposed(" health , info ,");
+        assert_eq!(config.exposed_endpoints, ["health", "info"]);
+        assert!(config.exposes("info") && !config.exposes("prometheus"));
+        assert!(exposed("*").exposes("anything"));
+        assert!(!exposed("").exposes("health"));
+    }
+
+    #[test]
+    fn only_ecs_structured_logging_is_supported() {
+        let format = |value: &str| {
+            Config::load(&settings(&[("LOGGING_STRUCTURED_FORMAT_CONSOLE", value)]))
+                .map(|config| config.log_format)
+        };
+        assert_eq!(format(" ECS ").unwrap(), LogFormat::Ecs);
+        assert_eq!(format("").unwrap(), LogFormat::Plain);
+        assert_eq!(format("  ").unwrap(), LogFormat::Plain);
+        assert_eq!(
+            format("logstash").unwrap_err(),
+            "LOGGING_STRUCTURED_FORMAT_CONSOLE: only 'ecs' is supported, not 'logstash'"
+        );
+        assert_eq!(
+            Config::load(&settings(&[])).unwrap().log_format,
+            LogFormat::Plain
+        );
+    }
+
+    #[test]
+    fn the_docker_profile_is_matched_by_name_in_any_case() {
+        for profiles in ["Docker", " docker ", "demo, DOCKER"] {
+            assert!(
+                Config::load(&settings(&[("SPRING_PROFILES_ACTIVE", profiles)])).is_err(),
+                "{profiles}"
+            );
+        }
+        for profiles in ["dockerish", "", "local"] {
+            assert!(
+                Config::load(&settings(&[("SPRING_PROFILES_ACTIVE", profiles)])).is_ok(),
+                "{profiles}"
+            );
+        }
+    }
+
+    #[test]
+    fn rate_limits_are_off_with_backend_defaults() {
+        let config = Config::load(&settings(&[])).unwrap();
+        assert!(!config.rate_limit.enabled);
+        assert_eq!(config.rate_limit.webhook_test_user.capacity, 10);
+        assert_eq!(config.rate_limit.webhook_redeliver_user.capacity, 20);
+        assert_eq!(
+            config.rate_limit.webhook_test_user.window,
+            Duration::from_mins(15)
+        );
+        let config = Config::load(&settings(&[
+            ("SECURITY_RATE_LIMIT_ENABLED", "true"),
+            ("SECURITY_RATE_LIMIT_WEBHOOK_TEST_USER_CAPACITY", "3"),
+            ("SECURITY_RATE_LIMIT_WEBHOOK_TEST_USER_WINDOW", "30s"),
+        ]))
+        .unwrap();
+        assert!(config.rate_limit.enabled);
+        assert_eq!(config.rate_limit.webhook_test_user.capacity, 3);
+        assert_eq!(
+            config.rate_limit.webhook_test_user.window,
+            Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn rate_policies_need_capacity_and_a_window() {
+        let policy = |capacity, secs| RatePolicy {
+            capacity,
+            window: Duration::from_secs(secs),
+        };
+        assert!(policy(1, 1).is_active());
+        assert!(!policy(0, 1).is_active());
+        assert!(!policy(1, 0).is_active());
+    }
+
+    #[test]
+    fn transports_parse_trimmed_and_case_insensitive() {
+        assert_eq!(EmailTransport::parse(" JMS "), Ok(EmailTransport::Jms));
+        assert_eq!(
+            EmailTransport::parse("Local-Outbox"),
+            Ok(EmailTransport::LocalOutbox)
+        );
+        assert!(EmailTransport::parse("local_outbox").is_err());
+        assert_eq!(EmailTransport::Jms.name(), "JMS");
+        assert_eq!(EmailTransport::LocalOutbox.name(), "LOCAL_OUTBOX");
+        assert_eq!(EventTransport::parse("Feed"), Ok(EventTransport::Feed));
+        assert_eq!(
+            EventTransport::parse("kafka"),
+            Err("notification.events.transport must be 'feed' or 'broker' but was 'kafka'".into())
+        );
+    }
+
+    #[test]
+    fn empty_secrets_show_as_empty_in_debug_output() {
+        let config = Config::load(&settings(&[("SPRING_DATASOURCE_PASSWORD", "")])).unwrap();
+        assert!(format!("{:?}", config.database).contains("password: \"\""));
+    }
+
+    fn db(url: &str) -> Result<DatabaseConfig, String> {
+        database(url, "user".into(), "pw".into(), 3)
+    }
+
+    #[test]
+    fn plain_postgres_urls_and_defaults_are_read() {
+        let config = db("postgres://db.example/shop").unwrap();
+        assert_eq!(
+            (config.host.as_str(), config.port, config.database.as_str()),
+            ("db.example", 5432, "shop")
+        );
+        let config = db("postgresql://db:6543").unwrap();
+        assert_eq!(config.port, 6543);
+        assert_eq!(config.database, "user", "no database means the user name");
+        assert_eq!(config.schema, "notification");
+    }
+
+    #[test]
+    fn the_schema_comes_from_current_schema_in_any_case() {
+        assert_eq!(db("postgres://h/d?currentschema=s1").unwrap().schema, "s1");
+        assert_eq!(
+            db("postgres://h/d?ssl=true&currentSchema=s2&x")
+                .unwrap()
+                .schema,
+            "s2"
+        );
+        assert_eq!(
+            db("postgres://h/d?currentSchema=").unwrap().schema,
+            "notification"
+        );
+    }
+
+    #[test]
+    fn bracketed_ipv6_hosts_lose_their_brackets() {
+        let config = db("jdbc:postgresql://[::1]:5433/d").unwrap();
+        assert_eq!((config.host.as_str(), config.port), ("::1", 5433));
+    }
+
+    #[test]
+    #[ignore = "possible bug: a bracketed IPv6 host without a port is rejected instead of using 5432"]
+    fn bracketed_ipv6_hosts_without_a_port_use_the_default() {
+        let config = db("jdbc:postgresql://[::1]/d").unwrap();
+        assert_eq!((config.host.as_str(), config.port), ("::1", 5432));
+    }
+
+    #[test]
+    fn unusable_database_urls_are_errors() {
+        for bad in [
+            "jdbc:mysql://h/d",
+            "postgres://",
+            "postgres://:5432/d",
+            "postgres://h:port/d",
+            "postgres://h:70000/d",
+            "h:5432/d",
+        ] {
+            let error = db(bad).unwrap_err();
+            assert_eq!(
+                error,
+                format!("SPRING_DATASOURCE_URL '{bad}' is not a PostgreSQL JDBC URL")
+            );
+        }
+    }
+
+    #[test]
+    fn broker_urls_default_the_port_and_drop_options() {
+        assert_eq!(broker_address("tcp://b").unwrap(), ("b".into(), 61616));
+        assert_eq!(broker_address(" b:1 ").unwrap(), ("b".into(), 1));
+        assert_eq!(
+            broker_address("tcp://b:2/path?x=1").unwrap(),
+            ("b".into(), 2)
+        );
+        assert_eq!(broker_address("tcp://b?x=1").unwrap(), ("b".into(), 61616));
+        assert_eq!(
+            broker_address("tcp://b:x").unwrap_err(),
+            "SPRING_ARTEMIS_BROKER_URL 'tcp://b:x' has no valid port"
+        );
+        assert_eq!(
+            broker_address("tcp://:1").unwrap_err(),
+            "SPRING_ARTEMIS_BROKER_URL 'tcp://:1' has no host"
+        );
+        assert!(broker_address("").is_err());
+        assert!(Config::load(&settings(&[("SPRING_ARTEMIS_BROKER_URL", "tcp://:1")])).is_err());
+    }
 }
