@@ -266,4 +266,125 @@ mod tests {
             Spans::default().start("x", Kind::Producer, None, Some("not-a-trace"), None);
         assert!(context.trace_id.is_none() && context.span_id.is_none());
     }
+
+    const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const PARENT: &str = "00f067aa0ba902b7";
+
+    /// Spans recorded by an SDK tracer without an exporter.
+    fn traced() -> Spans {
+        let provider = SdkTracerProvider::builder().build();
+        Spans {
+            tracer: Some(provider.tracer(SERVICE_NAME)),
+        }
+    }
+
+    fn incoming(flags: &str) -> correlation::TraceParent {
+        correlation::TraceParent {
+            trace_id: TRACE.into(),
+            parent_id: PARENT.into(),
+            flags: flags.into(),
+        }
+    }
+
+    #[test]
+    fn disabled_tracing_has_no_tracer() {
+        let telemetry = Telemetry::init(&TracingConfig {
+            enabled: false,
+            otlp_endpoint: "http://jaeger:4318/v1/traces".into(),
+            sampling_probability: 1.0,
+        })
+        .unwrap();
+        assert!(!telemetry.spans.is_enabled());
+        telemetry.shutdown();
+        assert!(traced().is_enabled());
+    }
+
+    #[test]
+    fn kinds_map_to_otel_span_kinds() {
+        assert_eq!(SpanKind::from(Kind::Server), SpanKind::Server);
+        assert_eq!(SpanKind::from(Kind::Client), SpanKind::Client);
+        assert_eq!(SpanKind::from(Kind::Consumer), SpanKind::Consumer);
+        assert_eq!(SpanKind::from(Kind::Producer), SpanKind::Producer);
+    }
+
+    #[test]
+    fn untraced_server_requests_keep_or_start_a_trace() {
+        let (context, _span) =
+            Spans::default().start_server("http get".into(), "r1".into(), Some(&incoming("01")));
+        assert_eq!(context.trace_id.as_deref(), Some(TRACE));
+        assert_ne!(context.span_id.as_deref(), Some(PARENT));
+        assert_eq!(context.request_id.as_deref(), Some("r1"));
+        let (fresh, _span) = Spans::default().start_server("http get".into(), "r2".into(), None);
+        assert!(correlation::valid_trace_id(fresh.trace_id.as_deref()).is_some());
+        assert!(correlation::valid_span_id(fresh.span_id.as_deref()).is_some());
+        assert!(Spans::default().start_client("GET /internal").is_none());
+    }
+
+    #[test]
+    fn traced_work_continues_the_given_trace_with_a_new_span() {
+        let (context, span) = traced().start(
+            "process order.paid",
+            Kind::Consumer,
+            Some("req".into()),
+            Some(TRACE),
+            Some(PARENT),
+        );
+        assert_eq!(context.trace_id.as_deref(), Some(TRACE));
+        let span_id = context.span_id.clone().unwrap();
+        assert!(correlation::valid_span_id(Some(&span_id)).is_some());
+        assert_ne!(span_id, PARENT);
+        assert!(context.otel.is_some());
+        span.set_attribute("k", "v".into());
+        span.error("failed");
+    }
+
+    #[test]
+    fn traced_work_without_a_valid_trace_starts_a_new_one() {
+        let (context, _span) = traced().start("x", Kind::Producer, None, Some("ZZZ"), Some(PARENT));
+        let trace = context.trace_id.unwrap();
+        assert!(correlation::valid_trace_id(Some(&trace)).is_some());
+        assert_ne!(trace, TRACE);
+    }
+
+    #[tokio::test]
+    async fn client_spans_are_children_of_a_sampled_server_span() {
+        let spans = traced();
+        let (context, _server) =
+            spans.start_server("http get".into(), "r".into(), Some(&incoming("01")));
+        let server_span = context.span_id.clone().unwrap();
+        let client = correlation::scope(context, async { spans.start_client("GET /jwks") }).await;
+        let (traceparent, _client) = client.expect("a client span");
+        let parsed = correlation::parse_traceparent(Some(&traceparent)).unwrap();
+        assert_eq!(parsed.trace_id, TRACE);
+        assert_ne!(parsed.parent_id, server_span);
+        assert_eq!(parsed.flags, "01");
+    }
+
+    #[tokio::test]
+    async fn unsampled_requests_get_no_client_span() {
+        let spans = traced();
+        let (context, _server) =
+            spans.start_server("http get".into(), "r".into(), Some(&incoming("00")));
+        let client = correlation::scope(context, async { spans.start_client("GET /jwks") }).await;
+        assert!(client.is_none());
+        assert!(spans.start_client("outside any scope").is_none());
+    }
+
+    #[test]
+    fn invalid_remote_parents_are_empty_contexts() {
+        let context = remote_parent("nope", PARENT, true);
+        assert!(!context.span().span_context().is_valid());
+        let valid = remote_parent(TRACE, PARENT, false);
+        let span_context = valid.span().span_context().clone();
+        assert!(span_context.is_valid() && span_context.is_remote());
+        assert!(!span_context.is_sampled());
+        assert_eq!(span_context.trace_id().to_string(), TRACE);
+    }
+
+    #[test]
+    fn a_span_handle_without_a_span_does_nothing() {
+        let handle = SpanHandle::none();
+        handle.error("x");
+        handle.set_attribute("k", "v".into());
+    }
 }

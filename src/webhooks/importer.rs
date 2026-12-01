@@ -153,3 +153,21 @@ impl Webhooks {
         Ok(ImportResult::Imported)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_unavailable_backend_is_retried() {
+        for result in [
+            ImportResult::Skipped,
+            ImportResult::NotFound,
+            ImportResult::Empty,
+            ImportResult::Imported,
+        ] {
+            assert!(result.is_final(), "{result:?}");
+        }
+        assert!(!ImportResult::Unavailable.is_final());
+    }
+}

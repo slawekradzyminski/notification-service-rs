@@ -230,4 +230,314 @@ mod tests {
         assert_eq!(extract_token(Some("Basic abc")), None);
         assert_eq!(extract_token(None), None);
     }
+
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use jsonwebtoken::{EncodingKey, Header};
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::traits::PublicKeyParts;
+
+    use crate::backend::Jwk;
+
+    struct Key {
+        encoding: EncodingKey,
+        jwk: Jwk,
+    }
+
+    fn generate(kid: &str) -> Key {
+        let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("RSA key");
+        let der = private.to_pkcs1_der().expect("DER");
+        let public = private.to_public_key();
+        let jwk = serde_json::from_value(rsa_jwk(
+            kid,
+            &public.n().to_be_bytes_trimmed_vartime(),
+            &public.e().to_be_bytes_trimmed_vartime(),
+        ))
+        .unwrap();
+        Key {
+            encoding: EncodingKey::from_rsa_der(der.as_bytes()),
+            jwk,
+        }
+    }
+
+    fn key() -> &'static Key {
+        static KEY: OnceLock<Key> = OnceLock::new();
+        KEY.get_or_init(|| generate("k1"))
+    }
+
+    fn other_key() -> &'static Key {
+        static KEY: OnceLock<Key> = OnceLock::new();
+        KEY.get_or_init(|| generate("k1"))
+    }
+
+    /// Serves a fixed key set and counts the fetches.
+    struct Keys {
+        result: Result<Vec<Jwk>, BackendError>,
+        fetches: AtomicUsize,
+    }
+
+    impl KeySource for Keys {
+        fn fetch(&self) -> futures_util::future::BoxFuture<'_, Result<JwkSet, BackendError>> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            let result = self.result.clone().map(|keys| JwkSet { keys });
+            Box::pin(async move { result })
+        }
+    }
+
+    fn validator(keys: Vec<Jwk>, refresh: Duration) -> (TokenValidator, Arc<Keys>) {
+        let source = Arc::new(Keys {
+            result: Ok(keys),
+            fetches: AtomicUsize::new(0),
+        });
+        (TokenValidator::new(source.clone(), refresh), source)
+    }
+
+    fn sign(claims: &Value, kid: Option<&str>, signer: &Key) -> String {
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = kid.map(str::to_string);
+        jsonwebtoken::encode(&header, claims, &signer.encoding).unwrap()
+    }
+
+    fn claims(extra: &Value) -> Value {
+        let now = chrono::Utc::now().timestamp();
+        let mut claims = json!({"sub": "client", "auth": [{"authority": "ROLE_CLIENT"}],
+                                "iat": now, "exp": now + 600});
+        for (name, value) in extra.as_object().unwrap() {
+            claims[name] = value.clone();
+        }
+        claims
+    }
+
+    fn invalid() -> AuthError {
+        AuthError {
+            status: StatusCode::UNAUTHORIZED,
+            message: INVALID_TOKEN.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_valid_token_names_the_caller_and_roles() {
+        let (validator, _) = validator(vec![key().jwk.clone()], Duration::from_secs(10));
+        let token = sign(
+            &claims(&json!({"auth": ["ROLE_CLIENT", {"authority": "ROLE_ADMIN"}]})),
+            Some("k1"),
+            key(),
+        );
+        let principal = validator.authenticate(&token).await.unwrap();
+        assert_eq!(principal.username, "client");
+        assert_eq!(principal.roles, ["ROLE_CLIENT", "ROLE_ADMIN"]);
+        assert!(principal.is_admin());
+    }
+
+    #[tokio::test]
+    async fn tokens_without_subject_or_roles_are_invalid() {
+        let (validator, _) = validator(vec![key().jwk.clone()], Duration::from_secs(10));
+        for extra in [
+            json!({"sub": null}),
+            json!({"sub": " "}),
+            json!({"sub": 5}),
+            json!({"auth": []}),
+            json!({"auth": ["WRITE"]}),
+            json!({"auth": null}),
+        ] {
+            let token = sign(&claims(&extra), Some("k1"), key());
+            assert_eq!(
+                validator.authenticate(&token).await,
+                Err(invalid()),
+                "{extra}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_and_not_yet_valid_tokens_are_invalid() {
+        let (validator, _) = validator(vec![key().jwk.clone()], Duration::from_secs(10));
+        let now = chrono::Utc::now().timestamp();
+        for extra in [json!({"exp": now - 1}), json!({"nbf": now + 600})] {
+            let token = sign(&claims(&extra), Some("k1"), key());
+            assert_eq!(
+                validator.authenticate(&token).await,
+                Err(invalid()),
+                "{extra}"
+            );
+        }
+        let no_expiry = claims(&json!({}));
+        let mut no_expiry = no_expiry.as_object().unwrap().clone();
+        no_expiry.remove("exp");
+        let token = sign(&Value::Object(no_expiry), Some("k1"), key());
+        assert!(
+            validator.authenticate(&token).await.is_ok(),
+            "exp is optional"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_tokens_and_other_algorithms_are_invalid() {
+        let (validator, source) = validator(vec![key().jwk.clone()], Duration::from_secs(10));
+        let hs256 = jsonwebtoken::encode(
+            &Header {
+                kid: Some("k1".into()),
+                ..Header::new(Algorithm::HS256)
+            },
+            &claims(&json!({})),
+            &EncodingKey::from_secret(b"secret").unwrap(),
+        )
+        .unwrap();
+        for token in ["", "garbage", "a.b.c", hs256.as_str()] {
+            assert_eq!(
+                validator.authenticate(token).await,
+                Err(invalid()),
+                "{token}"
+            );
+        }
+        assert_eq!(
+            source.fetches.load(Ordering::SeqCst),
+            0,
+            "no key was needed"
+        );
+    }
+
+    #[tokio::test]
+    async fn tokens_need_a_kid() {
+        let (validator, _) = validator(vec![key().jwk.clone()], Duration::from_secs(10));
+        for kid in [None, Some(""), Some("  ")] {
+            let token = sign(&claims(&json!({})), kid, key());
+            assert_eq!(
+                validator.authenticate(&token).await,
+                Err(invalid()),
+                "{kid:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_signed_by_another_key_is_invalid() {
+        let (validator, _) = validator(vec![key().jwk.clone()], Duration::from_secs(10));
+        let forged = sign(&claims(&json!({})), Some("k1"), other_key());
+        assert_eq!(validator.authenticate(&forged).await, Err(invalid()));
+        let mut tampered = sign(&claims(&json!({})), Some("k1"), key());
+        tampered.push('A');
+        assert_eq!(validator.authenticate(&tampered).await, Err(invalid()));
+    }
+
+    #[tokio::test]
+    async fn keys_are_cached_and_unknown_kids_refetch_at_most_once_per_interval() {
+        let (validator, source) = validator(vec![key().jwk.clone()], Duration::from_hours(1));
+        let token = sign(&claims(&json!({})), Some("k1"), key());
+        for _ in 0..3 {
+            validator.authenticate(&token).await.unwrap();
+        }
+        assert_eq!(source.fetches.load(Ordering::SeqCst), 1);
+        let unknown = sign(&claims(&json!({})), Some("k2"), key());
+        assert_eq!(validator.authenticate(&unknown).await, Err(invalid()));
+        assert_eq!(validator.authenticate(&unknown).await, Err(invalid()));
+        assert_eq!(
+            source.fetches.load(Ordering::SeqCst),
+            1,
+            "throttled within the interval"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_an_interval_every_unknown_kid_refetches() {
+        let (validator, source) = validator(vec![key().jwk.clone()], Duration::ZERO);
+        let unknown = sign(&claims(&json!({})), Some("k2"), key());
+        for _ in 0..2 {
+            assert_eq!(validator.authenticate(&unknown).await, Err(invalid()));
+        }
+        assert_eq!(source.fetches.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn only_rsa_rs256_keys_with_a_kid_are_used() {
+        let usable = |mutate: fn(&mut Jwk)| {
+            let mut jwk = key().jwk.clone();
+            mutate(&mut jwk);
+            jwk
+        };
+        let token = sign(&claims(&json!({})), Some("k1"), key());
+        for jwk in [
+            usable(|jwk| jwk.kty = Some("EC".into())),
+            usable(|jwk| jwk.kty = None),
+            usable(|jwk| jwk.alg = Some("RS512".into())),
+            usable(|jwk| jwk.kid = None),
+            usable(|jwk| jwk.n = None),
+            usable(|jwk| jwk.e = Some("!!".into())),
+        ] {
+            let (validator, _) = validator(vec![jwk], Duration::ZERO);
+            assert_eq!(validator.authenticate(&token).await, Err(invalid()));
+        }
+        let (validator, _) = validator(vec![usable(|jwk| jwk.alg = None)], Duration::ZERO);
+        assert!(
+            validator.authenticate(&token).await.is_ok(),
+            "alg is optional"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_is_503() {
+        let source = Arc::new(Keys {
+            result: Err(BackendError {
+                message: crate::backend::BACKEND_UNAVAILABLE.into(),
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                backend_status: 0,
+            }),
+            fetches: AtomicUsize::new(0),
+        });
+        let validator = TokenValidator::new(source, Duration::ZERO);
+        let token = sign(&claims(&json!({})), Some("k1"), key());
+        assert_eq!(
+            validator.authenticate(&token).await,
+            Err(AuthError {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                message: "Backend unavailable".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn duplicate_roles_are_listed_once_in_order() {
+        assert_eq!(
+            roles(Some(
+                &json!(["ROLE_B", {"authority": "ROLE_A"}, "ROLE_B", {"authority": 1}])
+            )),
+            vec!["ROLE_B".to_string(), "ROLE_A".to_string()]
+        );
+        assert_eq!(roles(Some(&json!(["role_admin"]))), [] as [String; 0]);
+    }
+
+    #[test]
+    fn only_role_admin_is_admin() {
+        let principal = |roles: &[&str]| Principal {
+            username: "u".into(),
+            roles: roles.iter().map(|r| (*r).to_string()).collect(),
+        };
+        assert!(principal(&["ROLE_CLIENT", "ROLE_ADMIN"]).is_admin());
+        assert!(!principal(&["ROLE_CLIENT"]).is_admin());
+        assert!(!principal(&["ROLE_ADMINISTRATOR", "role_admin"]).is_admin());
+    }
+
+    #[test]
+    fn bearer_tokens_keep_everything_after_one_space() {
+        assert_eq!(extract_token(Some("Bearer ")), Some(""));
+        assert_eq!(extract_token(Some("Bearer  a")), Some(" a"));
+        assert_eq!(extract_token(Some("Bearer")), None);
+    }
+
+    #[test]
+    fn rsa_jwks_are_unpadded_base64url() {
+        let jwk = rsa_jwk("k", &[0xfb, 0xff], &[1, 0, 1]);
+        assert_eq!(
+            jwk,
+            json!({"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k", "n": "-_8", "e": "AQAB"})
+        );
+    }
+
+    #[test]
+    fn backend_errors_keep_status_and_message() {
+        let error = AuthError::from(BackendError::from_response(403, br#"{"message":"no"}"#));
+        assert_eq!(error.status, StatusCode::FORBIDDEN);
+        assert_eq!(error.message, "no");
+    }
 }

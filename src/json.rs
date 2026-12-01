@@ -137,4 +137,87 @@ mod tests {
         assert_eq!(plain_number("-0.0"), "0.0");
         assert_eq!(plain_number("12.345E1"), "123.45");
     }
+
+    #[test]
+    fn instants_with_nanoseconds_use_nine_digits() {
+        let at = Utc.timestamp_opt(1_794_346_833, 1).unwrap();
+        assert_eq!(instant(&at), "2026-11-10T21:40:33.000000001Z");
+    }
+
+    #[test]
+    fn instants_parse_with_z_or_an_offset() {
+        let utc = Utc.with_ymd_and_hms(2026, 11, 10, 20, 40, 33).unwrap();
+        assert_eq!(parse_instant("2026-11-10T20:40:33Z"), Some(utc));
+        assert_eq!(parse_instant("2026-11-10T21:40:33+01:00"), Some(utc));
+        assert_eq!(
+            parse_instant("2026-11-10T20:40:33.5Z"),
+            Some(utc + chrono::Duration::milliseconds(500))
+        );
+        for bad in ["2026-11-10T20:40:33", "2026-11-10", "", "yesterday"] {
+            assert_eq!(parse_instant(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn instant_serializers_write_strings_and_null() {
+        #[derive(serde::Serialize)]
+        struct Row {
+            #[serde(serialize_with = "ser_instant")]
+            at: DateTime<Utc>,
+            #[serde(serialize_with = "ser_opt_instant")]
+            maybe: Option<DateTime<Utc>>,
+            #[serde(serialize_with = "ser_opt_instant")]
+            never: Option<DateTime<Utc>>,
+        }
+        let at = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
+        let row = Row {
+            at,
+            maybe: Some(at + chrono::Duration::milliseconds(7)),
+            never: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&row).unwrap(),
+            r#"{"at":"2026-01-02T03:04:05Z","maybe":"2026-01-02T03:04:05.007Z","never":null}"#
+        );
+    }
+
+    #[test]
+    fn plain_numbers_handle_zeros_and_negative_exponents() {
+        assert_eq!(plain_number("0"), "0");
+        assert_eq!(plain_number("-0"), "0");
+        assert_eq!(plain_number("0E+3"), "0");
+        assert_eq!(plain_number("0.000"), "0.000");
+        assert_eq!(plain_number("-0.00E1"), "0.0");
+        assert_eq!(plain_number("1E-10"), "0.0000000001");
+        assert_eq!(plain_number("100E-2"), "1.00");
+        assert_eq!(plain_number("-1"), "-1");
+        assert_eq!(plain_number("-1.5E-1"), "-0.15");
+        assert_eq!(plain_number("2.5E0"), "2.5");
+        assert_eq!(plain_number("1.5E3"), "1500");
+    }
+
+    #[test]
+    fn text_that_is_not_a_number_is_kept() {
+        for text in ["", "-", "abc", "1e", "1eX", "1.2.3", "NaN", "1e+"] {
+            assert_eq!(plain_number(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn very_large_exponents_are_expanded() {
+        let plain = plain_number("1E30");
+        assert_eq!(plain, format!("1{}", "0".repeat(30)));
+    }
+
+    #[test]
+    fn plain_numbers_rewrite_nested_values_and_keep_everything_else() {
+        let value: Value = serde_json::from_str(
+            r#"{"b":1.0E2,"a":[1.5e-3,{"c":40.00}],"s":"1E2","t":true,"n":null,"i":7}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            plain_numbers(&value).to_string(),
+            r#"{"b":100,"a":[0.0015,{"c":40.00}],"s":"1E2","t":true,"n":null,"i":7}"#
+        );
+    }
 }

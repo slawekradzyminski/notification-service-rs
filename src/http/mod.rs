@@ -556,4 +556,227 @@ mod tests {
         assert!(is_public("/actuator/prometheus"));
         assert!(!is_public("/actuator/info") && !is_public("/api/v1/webhooks/event-types"));
     }
+
+    fn found(method: &Method, path: &str, config: &Config) -> Matched {
+        match route(method, path, config) {
+            RouteMatch::Found(found) => found,
+            RouteMatch::MethodNotAllowed(allowed) => panic!("{path}: 405 {allowed:?}"),
+            RouteMatch::NotFound => panic!("{path}: 404"),
+        }
+    }
+
+    fn allowed(method: &Method, path: &str) -> Vec<Method> {
+        match route(method, path, &config()) {
+            RouteMatch::MethodNotAllowed(allowed) => allowed,
+            _ => panic!("{path}: not 405"),
+        }
+    }
+
+    #[test]
+    fn every_route_matches_its_own_pattern() {
+        let config = config();
+        for (method, pattern, endpoint) in ROUTES {
+            let path = pattern
+                .split('/')
+                .map(|segment| {
+                    if segment.starts_with('{') {
+                        "x1"
+                    } else {
+                        segment
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let matched = found(method, &path, &config);
+            assert_eq!(matched.endpoint, *endpoint, "{path}");
+            assert_eq!(matched.pattern, *pattern);
+        }
+    }
+
+    #[test]
+    fn path_variables_are_named_and_percent_decoded() {
+        let matched = found(
+            &Method::POST,
+            "/api/v1/webhooks/7/deliveries/a%2Db/redeliver",
+            &config(),
+        );
+        assert_eq!(
+            matched.params,
+            vec![("id", "7".to_string()), ("deliveryId", "a-b".to_string())]
+        );
+        let inbox = found(
+            &Method::GET,
+            "/api/v1/webhook-inboxes/t%20k/requests",
+            &config(),
+        );
+        assert_eq!(inbox.params, vec![("token", "t k".to_string())]);
+    }
+
+    #[test]
+    fn empty_variables_and_extra_slashes_do_not_match() {
+        let config = config();
+        for path in [
+            "/api/v1/webhooks//test",
+            "/api/v1/webhooks/1/",
+            "//api/v1/webhooks",
+            "/api/v1/webhooks/1/deliveries/",
+            "/v3/api-docs/",
+            "",
+            "/",
+        ] {
+            assert!(
+                matches!(route(&Method::GET, path, &config), RouteMatch::NotFound),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn head_is_answered_by_the_get_route() {
+        let matched = found(&Method::HEAD, "/api/v1/webhooks", &config());
+        assert_eq!(matched.endpoint, Endpoint::ListWebhooks);
+        assert_eq!(
+            found(&Method::HEAD, "/actuator/health", &config()).endpoint,
+            Endpoint::Health
+        );
+    }
+
+    #[test]
+    fn method_not_allowed_lists_the_methods_of_the_path() {
+        assert_eq!(
+            allowed(&Method::POST, "/api/v1/webhooks/5"),
+            vec![Method::GET, Method::PUT, Method::DELETE]
+        );
+        assert_eq!(
+            allowed(&Method::POST, "/api/v1/local/notifications/outbox"),
+            vec![Method::GET, Method::DELETE]
+        );
+        assert_eq!(
+            allowed(&Method::GET, "/api/v1/webhook-inboxes/tok"),
+            vec![Method::DELETE]
+        );
+        assert_eq!(
+            allowed(&Method::from_bytes(b"PROPFIND").unwrap(), "/actuator"),
+            vec![Method::GET]
+        );
+        assert_eq!(
+            found(&Method::DELETE, "/api/v1/webhooks/event-types", &config()).endpoint,
+            Endpoint::DeleteWebhook,
+            "a variable route answers the methods the literal one lacks"
+        );
+    }
+
+    #[test]
+    fn actuator_endpoints_follow_the_exposure_setting() {
+        let only_health = Config::load(&Settings::from_map(
+            [(
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE".to_string(),
+                "health".to_string(),
+            )]
+            .into(),
+        ))
+        .unwrap();
+        assert!(matches!(
+            route(&Method::GET, "/actuator/prometheus", &only_health),
+            RouteMatch::NotFound
+        ));
+        let group = found(&Method::GET, "/actuator/health/liveness", &only_health);
+        assert_eq!(group.endpoint, Endpoint::HealthGroup);
+        assert_eq!(group.params, vec![("group", "liveness".to_string())]);
+        let nothing = Config::load(&Settings::from_map(
+            [(
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE".to_string(),
+                String::new(),
+            )]
+            .into(),
+        ))
+        .unwrap();
+        assert!(matches!(
+            route(&Method::GET, "/actuator/health", &nothing),
+            RouteMatch::NotFound
+        ));
+        assert_eq!(
+            found(&Method::GET, "/actuator", &nothing).endpoint,
+            Endpoint::ActuatorIndex
+        );
+    }
+
+    #[test]
+    fn public_paths_are_matched_exactly_or_by_prefix() {
+        for path in [
+            "/v3/api-docs",
+            "/v3/api-docs/swagger-config",
+            "/v3/api-docs.yaml",
+            "/actuator/health",
+            "/actuator/health/",
+            "/actuator/health/readiness",
+        ] {
+            assert!(is_public(path), "{path}");
+        }
+        for path in [
+            "/v3/api-docsx",
+            "/actuator/healthz",
+            "/actuator/prometheus/x",
+            "/actuator",
+            "/api/v1/local/notifications/outbox",
+            "",
+        ] {
+            assert!(!is_public(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn security_headers_do_not_replace_existing_ones() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cache-control", HeaderValue::from_static("max-age=60"));
+        add_security_headers(&mut headers);
+        assert_eq!(headers["cache-control"], "max-age=60");
+        assert_eq!(headers["x-frame-options"], "DENY");
+        assert_eq!(headers["x-xss-protection"], "0");
+        assert_eq!(headers["pragma"], "no-cache");
+        assert_eq!(headers["expires"], "0");
+        assert_eq!(headers.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn filter_errors_use_the_spring_security_content_type() {
+        let response = filter_error(StatusCode::UNAUTHORIZED, "Unauthorized");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/json;charset=UTF-8"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY)
+            .await
+            .unwrap();
+        assert_eq!(&bytes[..], br#"{"message":"Unauthorized"}"#);
+    }
+
+    #[test]
+    fn allow_headers_join_the_methods() {
+        let response = allow_response(
+            StatusCode::OK,
+            &[Method::GET, Method::HEAD, Method::OPTIONS],
+            Body::empty(),
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::ALLOW], "GET,HEAD,OPTIONS");
+    }
+
+    #[tokio::test]
+    async fn internal_errors_get_the_request_path() {
+        let response = ApiError::Internal("x".into()).into_response();
+        let response = with_path(response, "/api/v1/webhooks/1").await;
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["path"], "/api/v1/webhooks/1");
+        assert_eq!(body["status"], 500);
+        let plain = with_path(Response::new(Body::from("not json")), "/p").await;
+        let bytes = axum::body::to_bytes(plain.into_body(), MAX_BODY)
+            .await
+            .unwrap();
+        assert_eq!(&bytes[..], br#"{"path":"/p"}"#);
+    }
 }

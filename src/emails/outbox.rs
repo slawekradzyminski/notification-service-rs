@@ -252,4 +252,77 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn backoff_starts_with_the_initial_delay_for_early_or_odd_attempt_counts() {
+        let (initial, max) = (Duration::from_secs(30), Duration::from_mins(30));
+        for attempts in [-5, 0, 1] {
+            assert_eq!(backoff(attempts, initial, max), initial, "{attempts}");
+        }
+    }
+
+    #[test]
+    fn backoff_doubling_stops_at_two_to_the_twentieth() {
+        let (initial, max) = (Duration::from_millis(1), Duration::from_hours(1_000));
+        assert_eq!(backoff(21, initial, max), Duration::from_millis(1 << 20));
+        assert_eq!(backoff(50, initial, max), Duration::from_millis(1 << 20));
+        assert_eq!(
+            backoff(i32::MAX, initial, max),
+            Duration::from_millis(1 << 20)
+        );
+    }
+
+    #[test]
+    fn backoff_saturates_instead_of_overflowing() {
+        assert_eq!(
+            backoff(20, Duration::MAX, Duration::from_secs(5)),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            backoff(3, Duration::from_secs(1), Duration::ZERO),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn chrono_durations_saturate() {
+        assert_eq!(
+            chrono_duration(Duration::from_secs(30)),
+            chrono::Duration::seconds(30)
+        );
+        assert_eq!(chrono_duration(Duration::MAX), chrono::Duration::MAX);
+    }
+
+    #[test]
+    fn non_string_properties_are_read_as_json_text() {
+        assert_eq!(
+            read_properties(r#"{"n":1.50,"b":true,"z":null,"o":{"k":"v"},"s":"x"}"#),
+            vec![
+                ("n".to_string(), "1.50".to_string()),
+                ("b".to_string(), "true".to_string()),
+                ("z".to_string(), "null".to_string()),
+                ("o".to_string(), r#"{"k":"v"}"#.to_string()),
+                ("s".to_string(), "x".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn unreadable_properties_are_empty() {
+        for json in ["", "not json", "[1]", "\"s\"", "null", "{"] {
+            assert_eq!(read_properties(json), Vec::new(), "{json}");
+        }
+    }
+
+    #[test]
+    fn properties_survive_a_round_trip() {
+        let properties = vec![
+            ("orderId".to_string(), "17".to_string()),
+            ("note".to_string(), "Zażółć \"quoted\"\n".to_string()),
+        ];
+        assert_eq!(
+            read_properties(&properties_json(&properties).to_string()),
+            properties
+        );
+    }
 }

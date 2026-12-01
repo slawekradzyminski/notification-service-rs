@@ -200,4 +200,33 @@ mod tests {
             ["Content-Type", "X-Webhook-Event"]
         );
     }
+
+    #[test]
+    fn bodies_at_the_limit_are_kept_whole() {
+        let exact = "c".repeat(MAX_BODY_BYTES);
+        assert_eq!(limit(&exact), exact);
+        assert_eq!(limit(""), "");
+    }
+
+    #[test]
+    fn a_four_byte_character_across_the_limit_is_dropped() {
+        let long = format!("{}😀tail", "a".repeat(MAX_BODY_BYTES - 2));
+        assert_eq!(limit(&long), "a".repeat(MAX_BODY_BYTES - 2));
+    }
+
+    #[test]
+    fn stored_header_values_are_always_text() {
+        let headers = read_headers(r#"{"A":1,"B":true,"C":null,"D":["x"],"E":"e"}"#);
+        assert_eq!(
+            Value::Object(headers).to_string(),
+            r#"{"A":"1","B":"true","C":"null","D":"[\"x\"]","E":"e"}"#
+        );
+    }
+
+    #[test]
+    fn unreadable_header_json_is_an_empty_map() {
+        for json in ["", "[]", "nope", "\"x\""] {
+            assert!(read_headers(json).is_empty(), "{json}");
+        }
+    }
 }

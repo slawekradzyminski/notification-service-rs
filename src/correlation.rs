@@ -214,4 +214,98 @@ mod tests {
         .await;
         assert!(current().request_id.is_none());
     }
+
+    const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const SPAN: &str = "00f067aa0ba902b7";
+
+    #[test]
+    fn trace_and_span_ids_need_exact_lower_hex() {
+        assert_eq!(valid_trace_id(Some(TRACE)), Some(TRACE.into()));
+        assert_eq!(valid_span_id(Some(SPAN)), Some(SPAN.into()));
+        for bad in [
+            "",
+            &TRACE[..31],
+            &format!("{TRACE}0"),
+            &TRACE.to_uppercase(),
+            &"0".repeat(32),
+            &format!("{}g", &TRACE[..31]),
+        ] {
+            assert_eq!(valid_trace_id(Some(bad)), None, "{bad}");
+        }
+        for bad in ["", &SPAN[..15], &"0".repeat(16), "00F067AA0BA902B7", TRACE] {
+            assert_eq!(valid_span_id(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(valid_trace_id(None), None);
+        assert_eq!(valid_span_id(None), None);
+    }
+
+    #[test]
+    fn traceparents_need_four_valid_parts() {
+        assert_eq!(parse_traceparent(None), None);
+        let valid = format!("00-{TRACE}-{SPAN}-00");
+        assert_eq!(
+            parse_traceparent(Some(&valid)),
+            Some(TraceParent {
+                trace_id: TRACE.into(),
+                parent_id: SPAN.into(),
+                flags: "00".into(),
+            })
+        );
+        for bad in [
+            format!("00-{TRACE}-{SPAN}-01-extra"),
+            format!("00-{TRACE}-{SPAN}-0A"),
+            format!("00-{TRACE}-{SPAN}-1"),
+            format!("00-{TRACE}-{SPAN}-zz"),
+            format!("ff-{TRACE}-{SPAN}-01"),
+            format!(" 00-{TRACE}-{SPAN}-01"),
+            format!("00_{TRACE}_{SPAN}_01"),
+            String::new(),
+        ] {
+            assert_eq!(parse_traceparent(Some(&bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_written_traceparent_parses_back() {
+        let header = traceparent(TRACE, SPAN);
+        assert_eq!(header, format!("00-{TRACE}-{SPAN}-01"));
+        let parsed = parse_traceparent(Some(&header)).unwrap();
+        assert_eq!(
+            (parsed.trace_id.as_str(), parsed.parent_id.as_str()),
+            (TRACE, SPAN)
+        );
+        assert_eq!(parsed.flags, "01");
+    }
+
+    #[test]
+    fn contexts_get_a_span_only_with_a_trace() {
+        let untraced = Context::open(Some("r".into()), None);
+        assert!(untraced.span_id.is_none() && untraced.traceparent().is_none());
+        let traced = Context::open(None, Some(TRACE.into()));
+        let span = traced.span_id.clone().unwrap();
+        assert!(valid_span_id(Some(&span)).is_some());
+        assert_eq!(traced.traceparent(), Some(traceparent(TRACE, &span)));
+        assert_ne!(
+            Context::open(None, Some(TRACE.into())).span_id,
+            traced.span_id
+        );
+        assert!(Context::default().traceparent().is_none());
+    }
+
+    #[test]
+    fn request_ids_allow_only_the_safe_alphabet() {
+        for bad in ["a\nb", "a\u{0}", "a,b", "a;b", "é", "a\tb", "a:b", "😀"] {
+            assert_eq!(valid_request_id(Some(bad)), None, "{bad:?}");
+        }
+        for good in ["a", "A-Z", "1.2", "_", "-", "."] {
+            assert_eq!(valid_request_id(Some(good)), Some(good.into()));
+        }
+    }
+
+    #[test]
+    fn new_request_ids_are_uuids() {
+        let id = new_request_id();
+        assert!(uuid::Uuid::parse_str(&id).is_ok());
+        assert_eq!(id.len(), 36);
+    }
 }

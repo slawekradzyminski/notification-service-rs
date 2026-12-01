@@ -152,3 +152,173 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Buffer {
+        fn lines(&self) -> Vec<String> {
+            String::from_utf8(
+                self.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+            )
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+        }
+    }
+
+    /// Captures what `log` writes in `format` on this thread.
+    async fn capture<F: Future<Output = ()>>(format: LogFormat, log: F) -> Vec<String> {
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tfmt::layer()
+                .event_format(Formatter { format })
+                .with_writer(move || writer.clone()),
+        );
+        let guard = tracing::subscriber::set_default(subscriber);
+        log.await;
+        drop(guard);
+        buffer.lines()
+    }
+
+    fn context() -> correlation::Context {
+        correlation::Context {
+            request_id: Some("req-1".into()),
+            trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".into()),
+            span_id: Some("00f067aa0ba902b7".into()),
+            otel: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn ecs_lines_have_springs_field_order_and_the_correlation_ids() {
+        let lines = capture(LogFormat::Ecs, async {
+            correlation::scope(context(), async {
+                tracing::warn!(target: "webhooks", "Delivery failed");
+            })
+            .await;
+        })
+        .await;
+        assert_eq!(lines.len(), 1);
+        let line: Value = serde_json::from_str(&lines[0]).unwrap();
+        let keys: Vec<&String> = line.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "@timestamp",
+                "log",
+                "process",
+                "service",
+                "message",
+                "traceId",
+                "spanId",
+                "requestId",
+                "ecs"
+            ]
+        );
+        assert_eq!(line["log"], json!({"level": "WARN", "logger": "webhooks"}));
+        assert_eq!(line["service"]["name"], SERVICE);
+        assert_eq!(line["message"], "Delivery failed");
+        assert_eq!(line["requestId"], "req-1");
+        assert_eq!(line["ecs"]["version"], "8.11");
+        assert!(crate::json::parse_instant(line["@timestamp"].as_str().unwrap()).is_some());
+    }
+
+    #[tokio::test]
+    async fn ecs_lines_outside_a_correlation_have_no_ids() {
+        let lines = capture(LogFormat::Ecs, async {
+            tracing::info!("Started");
+        })
+        .await;
+        let line: Value = serde_json::from_str(&lines[0]).unwrap();
+        for key in ["traceId", "spanId", "requestId"] {
+            assert!(line.get(key).is_none(), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_lines_carry_trace_and_request_ids() {
+        let lines = capture(LogFormat::Plain, async {
+            correlation::scope(context(), async {
+                tracing::error!(target: "events", "Poll failed");
+            })
+            .await;
+            tracing::info!(target: "events", "Outside");
+        })
+        .await;
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(
+            "ERROR " // level, right-aligned to five
+        ));
+        assert!(
+            lines[0].contains(" --- [notification-service] "),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("[4bf92f3577b34da6a3ce929d0e0e4736,req-1] events "),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].ends_with(" : Poll failed"));
+        assert!(lines[1].contains("  INFO "), "{}", lines[1]);
+        assert!(lines[1].contains("[,] events "), "{}", lines[1]);
+    }
+
+    #[tokio::test]
+    async fn extra_fields_are_appended_to_the_message() {
+        let lines = capture(LogFormat::Ecs, async {
+            let attempts = 3;
+            tracing::info!(attempts, name = "x y", "Retrying");
+        })
+        .await;
+        let line: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(line["message"], "Retrying attempts=3 name=x y");
+    }
+
+    #[tokio::test]
+    async fn messages_with_quotes_and_newlines_stay_one_json_line() {
+        let lines = capture(LogFormat::Ecs, async {
+            tracing::error!("bad \"value\"\nsecond line");
+        })
+        .await;
+        assert_eq!(lines.len(), 1);
+        let line: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(line["message"], "bad \"value\"\nsecond line");
+    }
+
+    #[test]
+    fn levels_have_their_upper_case_names() {
+        assert_eq!(level_name(Level::ERROR), "ERROR");
+        assert_eq!(level_name(Level::WARN), "WARN");
+        assert_eq!(level_name(Level::INFO), "INFO");
+        assert_eq!(level_name(Level::DEBUG), "DEBUG");
+        assert_eq!(level_name(Level::TRACE), "TRACE");
+    }
+}

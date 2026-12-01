@@ -238,4 +238,13 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secreT"));
         assert!(!constant_time_eq(b"secret", b""));
     }
+
+    #[test]
+    fn empty_and_longer_keys_are_compared_by_length_too() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(!constant_time_eq(b"", b"x"));
+        assert!(!constant_time_eq(b"secret", b"secret2"));
+        assert!(!constant_time_eq(b"secret\0", b"secret"));
+        assert!(constant_time_eq("klucz-ż".as_bytes(), "klucz-ż".as_bytes()));
+    }
 }

@@ -280,4 +280,128 @@ mod tests {
             ))
         );
     }
+
+    const REQUEST_ID: &str = "00000000-0000-0000-0000-00000000a002";
+
+    fn valid(extra: &Value) -> Value {
+        let mut data = json!({"requestId": REQUEST_ID, "template": "ORDER_DELIVERED",
+                              "recipientEmail": "c@x.io"});
+        for (key, value) in extra.as_object().unwrap() {
+            data[key] = value.clone();
+        }
+        data
+    }
+
+    #[test]
+    fn every_feed_type_goes_to_the_webhook_handler() {
+        for (name, _) in event_types::FEED_TYPES {
+            assert_eq!(handler_for(name), Some(Handler::Webhook), "{name}");
+        }
+        assert_eq!(
+            handler_for(NOTIFICATION_REQUESTED),
+            Some(Handler::NotificationRequested)
+        );
+        assert_eq!(handler_for("webhook.ping"), None);
+        assert_eq!(handler_for(""), None);
+        assert_eq!(handler_for("ORDER.PAID"), None);
+    }
+
+    #[test]
+    fn a_minimal_request_has_no_name_and_no_properties() {
+        let parsed = request(&event(valid(&json!({})), None)).unwrap();
+        assert_eq!(parsed.request_id, Uuid::parse_str(REQUEST_ID).unwrap());
+        assert_eq!(parsed.recipient_email, "c@x.io");
+        assert_eq!(parsed.recipient_name, None);
+        assert_eq!(parsed.properties, Vec::new());
+        let explicit_nulls = request(&event(
+            valid(&json!({"recipientName": null, "properties": null})),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(explicit_nulls.recipient_name, None);
+        assert_eq!(explicit_nulls.properties, Vec::new());
+    }
+
+    #[test]
+    fn scalar_values_become_text_and_containers_empty_text() {
+        let data: Value = serde_json::from_str(&format!(
+            r#"{{"requestId":"{REQUEST_ID}","template":"ORDER_DELIVERED","recipientEmail":"c@x.io",
+                "recipientName":42,
+                "properties":{{"exp":1.5E2,"neg":-0.50,"list":[1],"map":{{"a":1}},"no":false,"s":"x"}}}}"#
+        ))
+        .unwrap();
+        let parsed = request(&event(data, None)).unwrap();
+        assert_eq!(parsed.recipient_name.as_deref(), Some("42"));
+        assert_eq!(
+            parsed.properties,
+            vec![
+                ("exp".to_string(), "150".to_string()),
+                ("neg".to_string(), "-0.50".to_string()),
+                ("list".to_string(), String::new()),
+                ("map".to_string(), String::new()),
+                ("no".to_string(), "false".to_string()),
+                ("s".to_string(), "x".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn required_fields_must_be_strings() {
+        for (field, value) in [
+            ("requestId", json!(1)),
+            ("template", json!(["ORDER_DELIVERED"])),
+            ("recipientEmail", json!(null)),
+        ] {
+            let mut data = valid(&json!({}));
+            data[field] = value;
+            assert_eq!(
+                request(&event(data, None)),
+                Err(EventError::Poison(format!(
+                    "notification.requested event has no {field}"
+                ))),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn templates_are_case_sensitive_and_request_ids_uuids() {
+        assert_eq!(
+            request(&event(valid(&json!({"template": "order_delivered"})), None)),
+            Err(EventError::Poison(
+                "notification.requested has an unknown template order_delivered".into()
+            ))
+        );
+        assert_eq!(
+            request(&event(valid(&json!({"requestId": ""})), None)),
+            Err(EventError::Poison("Invalid UUID string: ".into()))
+        );
+    }
+
+    #[test]
+    fn data_that_is_not_an_object_is_missing() {
+        for data in [json!([]), json!("x"), json!(1)] {
+            assert_eq!(
+                request(&event(data, None)),
+                Err(EventError::Poison(
+                    "notification.requested event has no data".into()
+                ))
+            );
+        }
+        let mut no_data = event(json!({}), None);
+        no_data.data = None;
+        assert!(request(&no_data).is_err());
+    }
+
+    #[test]
+    fn properties_must_be_an_object() {
+        for properties in [json!("x"), json!(1), json!(true)] {
+            assert_eq!(
+                request(&event(valid(&json!({ "properties": properties })), None)),
+                Err(EventError::Poison(
+                    "notification.requested properties is not an object".into()
+                ))
+            );
+        }
+    }
 }

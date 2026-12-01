@@ -294,4 +294,124 @@ mod tests {
             flyway_checksum("CREATE TABLE a (id int);\nSELECT 2;\n")
         );
     }
+
+    use testing::database_error;
+
+    #[test]
+    fn data_and_integrity_errors_are_data_violations() {
+        for code in ["22001", "22P02", "23505", "23503"] {
+            assert!(is_data_violation(&database_error(Some(code))), "{code}");
+        }
+        for code in [Some("40001"), Some("42P01"), Some("2"), None] {
+            assert!(!is_data_violation(&database_error(code)), "{code:?}");
+        }
+        assert!(!is_data_violation(&sqlx::Error::RowNotFound));
+    }
+
+    #[test]
+    fn uuid_values_parse_or_are_none() {
+        assert_eq!(
+            uuid("00000000-0000-0000-0000-000000000001"),
+            Some(uuid::Uuid::from_u128(1))
+        );
+        assert_eq!(uuid(""), None);
+        assert_eq!(uuid("not-a-uuid"), None);
+    }
+
+    #[test]
+    fn identifiers_are_double_quoted_with_quotes_escaped() {
+        assert_eq!(quote("notification"), "\"notification\"");
+        assert_eq!(quote("we\"ird"), "\"we\"\"ird\"");
+        assert_eq!(quote(""), "\"\"");
+    }
+
+    #[test]
+    fn the_checksum_skips_empty_lines_and_a_final_line_break() {
+        assert_eq!(flyway_checksum("a\n\nb"), flyway_checksum("a\nb"));
+        assert_eq!(flyway_checksum("a\n"), flyway_checksum("a"));
+        assert_eq!(flyway_checksum(""), 0);
+        assert_eq!(flyway_checksum("\u{feff}"), 0);
+        assert_ne!(flyway_checksum("ab"), flyway_checksum("a\nb\nx"));
+    }
+
+    #[test]
+    fn the_checksum_is_the_signed_crc32_of_the_text() {
+        // CRC-32 of "123456789" is 0xCBF43926.
+        assert_eq!(
+            flyway_checksum("123456789"),
+            i32::from_ne_bytes(0xCBF4_3926_u32.to_ne_bytes())
+        );
+        assert!(flyway_checksum("123456789") < 0);
+    }
+
+    #[test]
+    fn connections_use_the_configured_schema_and_application_name() {
+        let config = crate::config::database(
+            "jdbc:postgresql://db.example:6543/shop?currentSchema=custom",
+            "user".into(),
+            "pw".into(),
+            3,
+        )
+        .unwrap();
+        let options = connect_options(&config);
+        assert_eq!(options.get_host(), "db.example");
+        assert_eq!(options.get_port(), 6543);
+        assert_eq!(options.get_database(), Some("shop"));
+        assert_eq!(options.get_username(), "user");
+        assert_eq!(options.get_application_name(), Some("notification-service"));
+        assert!(
+            options
+                .get_options()
+                .is_some_and(|value| value.contains("search_path=custom")),
+            "{:?}",
+            options.get_options()
+        );
+    }
+}
+
+/// A database error with a chosen SQLSTATE, for tests of error mapping.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::borrow::Cow;
+
+    #[derive(Debug)]
+    struct FakeDbError(Option<&'static str>);
+
+    impl std::fmt::Display for FakeDbError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("fake database error")
+        }
+    }
+
+    impl std::error::Error for FakeDbError {}
+
+    impl sqlx::error::DatabaseError for FakeDbError {
+        fn message(&self) -> &'static str {
+            "fake database error"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            self.0.map(Cow::Borrowed)
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    pub(crate) fn database_error(code: Option<&'static str>) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(FakeDbError(code)))
+    }
 }

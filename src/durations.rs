@@ -122,4 +122,89 @@ mod tests {
         assert_eq!(parse_bool("off"), Ok(false));
         assert!(parse_bool("maybe").is_err());
     }
+
+    #[test]
+    fn iso_durations_combine_days_hours_minutes_and_seconds() {
+        assert_eq!(parse("PT1H30M"), Ok(Duration::from_mins(90)));
+        assert_eq!(parse("P2D"), Ok(Duration::from_hours(48)));
+        assert_eq!(parse("PT1H1S"), Ok(Duration::from_secs(3_601)));
+        assert_eq!(parse("PT1.S"), Ok(Duration::from_secs(1)));
+        assert_eq!(parse("PT0S"), Ok(Duration::ZERO));
+    }
+
+    #[test]
+    fn iso_fractions_go_down_to_nanoseconds() {
+        assert_eq!(parse("PT0.000000001S"), Ok(Duration::from_nanos(1)));
+        assert_eq!(parse("PT1.25S"), Ok(Duration::from_millis(1_250)));
+        assert!(parse("PT0.0000000001S").is_err(), "ten fraction digits");
+        assert!(parse("PT.5S").is_err());
+        assert!(parse("PT0.5xS").is_err());
+    }
+
+    #[test]
+    fn iso_units_in_the_wrong_order_or_unsupported_are_rejected() {
+        for bad in [
+            "PT1M1H", "PT5H5", "P1M", "P1Y", "P1W", "PT-1S", "P-1D", "PT1H-5M", "PTS",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn simple_units_are_case_insensitive_and_include_sub_milliseconds() {
+        assert_eq!(parse("10S"), Ok(Duration::from_secs(10)));
+        assert_eq!(parse("2MS"), Ok(Duration::from_millis(2)));
+        assert_eq!(parse("100ns"), Ok(Duration::from_nanos(100)));
+        assert_eq!(parse("5us"), Ok(Duration::from_micros(5)));
+        assert_eq!(parse("1d"), Ok(Duration::from_hours(24)));
+        assert_eq!(parse("0"), Ok(Duration::ZERO));
+        assert_eq!(parse("  15s \n"), Ok(Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn simple_forms_reject_fractions_signs_and_spaces() {
+        for bad in ["1.5s", "-5s", "+5s", "5 s", "s", "ms", "5sec", "5mm"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn durations_that_overflow_are_errors() {
+        assert!(parse("99999999999999999999").is_err(), "u64 overflow");
+        assert!(
+            parse("18446744073709551615d").is_err(),
+            "nanosecond overflow"
+        );
+        assert!(parse("P999999999999D").is_err(), "beyond u64 nanoseconds");
+    }
+
+    #[test]
+    #[ignore = "possible bug: a huge ISO day count overflows u128 and panics (debug) instead of Err"]
+    fn huge_iso_day_counts_are_errors_not_panics() {
+        assert!(parse("P99999999999999999999999999999999D").is_err());
+    }
+
+    #[test]
+    fn errors_quote_the_original_value() {
+        assert_eq!(parse("soon"), Err("'soon' is not a duration".to_string()));
+        assert_eq!(
+            parse("pt1x"),
+            Err("'pt1x' is not an ISO-8601 duration".to_string())
+        );
+        assert_eq!(parse("   "), Err("empty duration".to_string()));
+    }
+
+    #[test]
+    fn booleans_trim_and_ignore_case() {
+        for yes in ["true", " On ", "YES", "1"] {
+            assert_eq!(parse_bool(yes), Ok(true), "{yes}");
+        }
+        for no in ["False", "OFF", " no", "0"] {
+            assert_eq!(parse_bool(no), Ok(false), "{no}");
+        }
+        for bad in ["", "2", "y", "enabled"] {
+            assert!(parse_bool(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_bool("y"), Err("'y' is not a boolean".to_string()));
+    }
 }

@@ -194,3 +194,59 @@ impl EmailProducer {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simple_broker_errors_keep_their_texts() {
+        assert_eq!(
+            BrokerError::ConnectTimeout {
+                url: "amqp://activemq:61616".into()
+            }
+            .to_string(),
+            "timed out connecting to amqp://activemq:61616"
+        );
+        assert_eq!(
+            BrokerError::NotConfigured.to_string(),
+            "no broker configured"
+        );
+        assert_eq!(BrokerError::NoLink.to_string(), "no broker link");
+        assert_eq!(
+            BrokerError::NotAccepted("Rejected".into()).to_string(),
+            "the broker did not accept the message: Rejected"
+        );
+        assert_eq!(
+            BrokerError::SendTimeout.to_string(),
+            "timed out waiting for the broker"
+        );
+    }
+
+    #[test]
+    fn emails_carry_the_backends_type_id() {
+        assert_eq!(TYPE_ID_PROPERTY, "_awesome_");
+        assert_eq!(EMAIL_TYPE_ID, "com.awesome.testing.dto.email.EmailDto");
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_broker_fails_the_send() {
+        // Port 1 on loopback refuses connections at once; nothing leaves the machine.
+        let producer = EmailProducer::new(
+            BrokerConfig {
+                host: "127.0.0.1".into(),
+                port: 1,
+                user: "admin".into(),
+                password: "admin".into(),
+            },
+            "email".into(),
+        );
+        let error = producer.send("{}".into()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("cannot connect to amqp://127.0.0.1:1: "),
+            "{error}"
+        );
+    }
+}

@@ -719,4 +719,225 @@ mod tests {
                 .starts_with("URL port 61234 is not allowed")
         );
     }
+
+    async fn target(url: &str) -> Target {
+        policy().0.check(url).await.unwrap()
+    }
+
+    async fn error(url: &str) -> String {
+        policy().0.check(url).await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn fragments_are_dropped_and_queries_kept_raw() {
+        assert_eq!(
+            target("https://hooks.example.com/a/b?x=1&y=%20#frag")
+                .await
+                .request_target,
+            "/a/b?x=1&y=%20"
+        );
+        assert_eq!(
+            target("https://hooks.example.com?x=1").await.request_target,
+            "/?x=1"
+        );
+        assert_eq!(
+            target("https://hooks.example.com#top").await.request_target,
+            "/"
+        );
+        assert_eq!(
+            target("https://hooks.example.com/?").await.request_target,
+            "/?"
+        );
+    }
+
+    #[tokio::test]
+    async fn schemes_are_case_insensitive_and_urls_are_trimmed() {
+        let target = target("  HTTPS://hooks.example.com/x  ").await;
+        assert!(target.https);
+        assert_eq!(target.port, 443);
+        assert!(!self::target("HtTp://hooks.example.com/").await.https);
+    }
+
+    #[tokio::test]
+    async fn an_empty_port_is_the_default_and_bad_ports_have_no_host() {
+        assert_eq!(target("https://hooks.example.com:/").await.port, 443);
+        assert_eq!(target("http://hooks.example.com:443/").await.port, 443);
+        assert_eq!(target("https://hooks.example.com:80/").await.port, 80);
+        assert!(
+            error("https://hooks.example.com:0/")
+                .await
+                .starts_with("URL port 0 is not allowed")
+        );
+        for url in [
+            "https://hooks.example.com:65536/",
+            "https://hooks.example.com:+443/",
+            "https://hooks.example.com:x/",
+        ] {
+            assert_eq!(error(url).await, "URL must name a host", "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_ascii_path_characters_are_legal_but_spaces_and_controls_are_not() {
+        assert_eq!(
+            target("https://hooks.example.com/zażółć")
+                .await
+                .request_target,
+            "/zażółć"
+        );
+        for url in [
+            "https://hooks.example.com/a b",
+            "https://hooks.example.com/a\tb",
+            "https://hooks.example.com/\u{7f}",
+            "https://hooks.example.com/a\u{a0}b",
+            "https://hooks.example.com/<x>",
+            "https://hooks.example.com/a\"b",
+            "https://hooks.example.com/{x}",
+        ] {
+            assert_eq!(error(url).await, "URL is not valid", "{url:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn percent_escapes_must_be_complete() {
+        assert!(
+            policy()
+                .0
+                .check("https://hooks.example.com/%41")
+                .await
+                .is_ok()
+        );
+        for url in [
+            "https://hooks.example.com/%",
+            "https://hooks.example.com/%4",
+            "https://hooks.example.com/%zz",
+            "https://hooks.example.com/a%",
+        ] {
+            assert_eq!(error(url).await, "URL is not valid", "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn schemes_must_start_with_a_letter() {
+        assert_eq!(
+            error("1http://hooks.example.com/").await,
+            "URL is not valid"
+        );
+        assert_eq!(error("://hooks.example.com/").await, "URL is not valid");
+        assert!(error("a/b:c").await.starts_with("URL must be absolute"));
+        assert!(
+            error("https:hooks.example.com")
+                .await
+                .starts_with("URL must be absolute")
+        );
+        assert!(error("https://").await.starts_with("URL must be absolute"));
+        assert!(
+            error("https:///path")
+                .await
+                .starts_with("URL must be absolute")
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_urls_are_required_and_length_counts_utf16_units() {
+        assert_eq!(error("   ").await, "URL is required");
+        let prefix = "https://hooks.example.com/";
+        let emoji = "😀".repeat((MAX_URL_LENGTH - prefix.len()) / 2 + 1);
+        assert_eq!(
+            error(&format!("{prefix}{emoji}")).await,
+            "URL must be at most 2048 characters"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_names_follow_rfc_2396() {
+        for url in [
+            "https://-hooks.example.com/",
+            "https://hooks-.example.com/",
+            "https://hooks..example.com/",
+            "https://hooks.example.1com/",
+            "https://hooks_x.example.com/",
+            "https://hooks.example.com../",
+        ] {
+            assert_eq!(error(url).await, "URL must name a host", "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn internal_suffixes_are_matched_after_lower_casing_and_trailing_dots() {
+        for (url, host) in [
+            ("https://Printer.LOCAL./", "printer.local"),
+            ("https://a.b.internal/", "a.b.internal"),
+            ("https://x.localhost/", "x.localhost"),
+        ] {
+            assert_eq!(
+                error(url).await,
+                format!("Host {host} is internal; webhooks can only call public hosts")
+            );
+        }
+        assert!(
+            error("https://local.example.com/")
+                .await
+                .contains("cannot be resolved"),
+            "a suffix only counts at the end"
+        );
+    }
+
+    #[tokio::test]
+    async fn ipv6_literals_are_lower_cased_and_judged_by_address() {
+        assert_eq!(
+            target("https://[2606:4700:4700::ABCD]:443/").await.host,
+            "2606:4700:4700::abcd"
+        );
+        assert!(
+            error("https://[::ffff:10.0.0.1]/")
+                .await
+                .contains("a private address")
+        );
+        assert_eq!(
+            error("https://[2606:4700::1/").await,
+            "URL must name a host"
+        );
+        assert_eq!(error("https://[not-ip]/").await, "URL must name a host");
+    }
+
+    #[tokio::test]
+    async fn the_resolved_host_name_is_reported() {
+        let (policy, dns) = policy();
+        dns.register("multi.example.com", &["93.184.215.14,2606:4700::1111"]);
+        let target = policy.check("https://multi.example.com/").await.unwrap();
+        assert_eq!(target.addresses.len(), 2);
+        assert_eq!(
+            policy.vet("https://ftp.example.com/").await,
+            Err(Rejection::Blocked(
+                "Host ftp.example.com cannot be resolved".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn rejections_display_their_reason() {
+        assert_eq!(Rejection::from("x").to_string(), "x");
+        assert_eq!(Rejection::from(String::from("y")).to_string(), "y");
+        assert_eq!(
+            Rejection::ResolveTimedOut("h.example.com".into()).to_string(),
+            "Host h.example.com cannot be resolved (DNS lookup timed out)"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stub_resolver_answers_literals_and_repeats_its_last_answer() {
+        let dns = StubResolver::default();
+        assert_eq!(
+            dns.resolve("10.0.0.1").await,
+            vec!["10.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(dns.resolve("nobody.example.com").await, [] as [IpAddr; 0]);
+        dns.register("a.example.com", &["1.1.1.1", "8.8.8.8"]);
+        let first = dns.resolve("a.example.com").await;
+        let second = dns.resolve("a.example.com").await;
+        let third = dns.resolve("a.example.com").await;
+        assert_eq!(first, vec!["1.1.1.1".parse::<IpAddr>().unwrap()]);
+        assert_eq!(second, third);
+    }
 }
