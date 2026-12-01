@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Ported unchanged (apart from this header) from notification-service scripts/native-smoke.sh at v1.1.1:
-# the same image contract, so the Java and the Rust image are checked by one script.
 # Boots the notification-service image against a real Postgres (160 MiB container limit) and checks
 # that the native binary migrates the schema, validates backend-style RS256 JWTs against a JWKS,
 # imports the backend's webhooks (GET /internal/v1/webhooks/export), serves the webhook API (create,
@@ -10,11 +8,11 @@
 # backend, a busybox nc stub publishes the JWKS, the export, the event feed (two events once the script
 # touches /tmp/publish) and an OTLP HTTP sink. A second container of the same image then sends a
 # commerce email with the jms transport to a real Artemis broker. Logs are ECS JSON, as on the server.
-#   scripts/native-smoke.sh notification-service:native
-#   SMOKE_TRACING=true scripts/native-smoke.sh notification-service:native   (tracing on: OTLP export checked)
+#   scripts/container-smoke.sh notification-service-rs:local
+#   SMOKE_TRACING=true scripts/container-smoke.sh notification-service-rs:local   (tracing on: OTLP export checked)
 set -euo pipefail
 
-IMAGE="${1:?usage: native-smoke.sh IMAGE}"
+IMAGE="${1:?usage: container-smoke.sh IMAGE}"
 BUSYBOX_IMAGE="busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 POSTGRES_IMAGE="postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777"
 ARTEMIS_IMAGE="apache/artemis:2.55.0@sha256:a192eee9c46e6352625ca9dbf0beebe4a34c363111c628bbb10c4aff1227341d"
