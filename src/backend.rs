@@ -239,7 +239,7 @@ impl BackendClient {
         limit: u32,
         types: &[String],
     ) -> Result<EventFeedPage, BackendError> {
-        // The commas of the types filter stay literal, as Spring's UriBuilder sent them.
+        // The commas of the types filter stay literal; each type is encoded on its own.
         let types: Vec<String> = types.iter().map(|t| encode_query(t)).collect();
         let path = format!(
             "/internal/v1/events?after={after}&limit={limit}&types={}",

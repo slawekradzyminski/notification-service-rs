@@ -76,7 +76,7 @@ pub struct TokenValidator {
     last_refresh: Mutex<Option<Instant>>,
 }
 
-/// The raw token of an `Authorization: Bearer ...` header (case-sensitive prefix, as Spring).
+/// The raw token of an `Authorization: Bearer ...` header (the prefix is case-sensitive).
 pub fn extract_token(header: Option<&str>) -> Option<&str> {
     header?.strip_prefix("Bearer ")
 }

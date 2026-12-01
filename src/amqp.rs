@@ -1,9 +1,8 @@
-//! `ActiveMQ` Artemis over AMQP 1.0. The Java service used the Artemis core protocol (JMS), which
-//! has no Rust client; the broker's default acceptor on port 61616 also speaks AMQP, so the same
-//! `SPRING_ARTEMIS_BROKER_URL`, user and password reach the same addresses and queues. What other
-//! services observe is unchanged: the email consumer receives a JMS `TextMessage` with the
-//! `_awesome_` type id, and a failed event delivery is redelivered and dead-lettered by the
-//! broker's address settings exactly as a rolled-back JMS session was.
+//! `ActiveMQ` Artemis over AMQP 1.0. The broker's default acceptor on port 61616 speaks AMQP next
+//! to its core protocol, so `SPRING_ARTEMIS_BROKER_URL` (named for compatibility with existing
+//! deployments), user and password reach the usual addresses and queues. JMS consumers receive a
+//! `TextMessage` with the `_awesome_` type id, and a failed event delivery is settled as
+//! `modified {delivery-failed}`, so the broker's address settings redeliver and dead-letter it.
 
 use std::time::Duration;
 
@@ -142,7 +141,7 @@ impl EmailProducer {
             })
             .properties(
                 // A message id and creation time, so JMS consumers see a JMSMessageID and a
-                // JMSTimestamp as with the Java producer.
+                // JMSTimestamp.
                 Properties::builder()
                     .message_id(format!("ID:{}", uuid::Uuid::new_v4()))
                     .creation_time(Timestamp::from_milliseconds(

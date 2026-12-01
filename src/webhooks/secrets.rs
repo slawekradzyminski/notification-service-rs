@@ -1,7 +1,7 @@
 //! Signing secrets (`whsec_` plus 32 random bytes, base64url) and their encryption at rest.
 //!
-//! The format is Spring Security's `Encryptors.delux(password, salt)`, so rows written by the Java
-//! service decrypt here and the other way round: a 256-bit AES key derived with
+//! The stored format is fixed, because existing rows must keep decrypting (it is the layout of
+//! Spring Security's `Encryptors.delux(password, salt)`): a 256-bit AES key derived with
 //! PBKDF2-HMAC-SHA1 (1024 iterations) from the password and the hex-decoded salt, AES-GCM with a
 //! random 16-byte nonce and a 128-bit tag, stored as lower-case hex of `nonce || ciphertext+tag`.
 

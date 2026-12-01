@@ -1,7 +1,7 @@
 //! The HTTP API. Requests pass, in order: correlation (`X-Request-Id`, trace context, the server
 //! span), authentication (a present but invalid bearer token is rejected everywhere; a missing one
 //! only outside the public paths), routing and the endpoint. Routing is an explicit table with
-//! Spring MVC's rules: a literal segment beats a variable, a path that matches with another method
+//! these rules: a literal segment beats a variable, a path that matches with another method
 //! is 405 with `Allow`, anything else 404, all in the API's `{"message": ...}` shape.
 
 pub mod actuator;
@@ -259,7 +259,7 @@ pub fn route(method: &Method, path: &str, config: &Config) -> RouteMatch {
     RouteMatch::MethodNotAllowed(allowed)
 }
 
-/// Paths open without a token (Spring Security's `permitAll` matchers).
+/// Paths open without a token.
 fn is_public(path: &str) -> bool {
     path == "/v3/api-docs"
         || path.starts_with("/v3/api-docs/")
@@ -273,7 +273,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     with_panic_guard(Router::new().fallback(serve).with_state(state))
 }
 
-/// A handler that panics answers 500 with Spring Boot's default error body instead of dropping
+/// A handler that panics answers 500 with the internal error body instead of dropping
 /// the connection; the panic hook has logged the panic and its location.
 pub fn with_panic_guard(router: Router) -> Router {
     router.layer(CatchPanicLayer::custom(
@@ -398,7 +398,7 @@ async fn serve(State(state): State<Arc<AppState>>, request: Request) -> Response
     response
 }
 
-/// Adds `path` to Spring Boot's default error body of a 500.
+/// Adds `path` to the error body of a 500.
 async fn with_path(response: Response, path: &str) -> Response {
     let (parts, body) = response.into_parts();
     let bytes = axum::body::to_bytes(body, MAX_BODY)
@@ -497,7 +497,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_panicking_handler_answers_500_in_the_spring_shape() {
+    async fn a_panicking_handler_answers_500_with_the_internal_error_body() {
         use tower::ServiceExt as _;
         async fn boom() -> &'static str {
             panic!("handler bug")
@@ -739,7 +739,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn filter_errors_use_the_spring_security_content_type() {
+    async fn filter_errors_use_the_api_error_content_type() {
         let response = filter_error(StatusCode::UNAUTHORIZED, "Unauthorized");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(

@@ -31,7 +31,8 @@ pub struct Response {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendError {
     Timeout,
-    /// Java's `<ExceptionClass>: <message>`, for the delivery log.
+    /// `<ErrorClass>: <message>` (`ConnectException`, `IOException`, ...), the delivery log's
+    /// established `lastError` format.
     Failed(String),
 }
 
@@ -577,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn io_errors_are_named_like_java_exceptions() {
+    fn io_errors_are_named_with_their_error_class() {
         use std::io::{Error, ErrorKind};
         assert_eq!(
             io_error(&Error::new(ErrorKind::ConnectionRefused, "x")),

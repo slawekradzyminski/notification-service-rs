@@ -28,8 +28,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: JSON objects keep their order (inbox headers, email properties, nested
-# feed data), as Jackson's ObjectNode and LinkedHashMap do. arbitrary_precision: numbers keep
-# their exact text, so 40.00 in a feed event stays 40.00 in the webhook body (Java's FeedJson).
+# feed data). arbitrary_precision: numbers keep their exact text, so 40.00 in a feed event
+# stays 40.00 in the webhook body.
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 sha1 = "0.11"
 sha2 = "0.11"

@@ -96,7 +96,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_the_java_matrix() {
+    fn classifies_blocked_and_public_addresses() {
         let blocked = [
             ("127.0.0.1", "a loopback address"),
             ("127.255.255.254", "a loopback address"),

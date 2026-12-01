@@ -1,7 +1,7 @@
-//! notification-service in Rust: user webhooks and commerce emails for the Awesome Testing shop.
+//! notification-service: user webhooks and commerce emails for the Awesome Testing shop.
 //! It never receives calls from the backend: it reads the backend's commerce events (HTTP feed or
 //! Artemis queue) and calls the backend's internal API only for the JWKS, the feed and the
-//! one-time webhook export. See `PORTING.md` for the contract and the differences from Java.
+//! one-time webhook export. The README lists the design decisions.
 
 pub mod amqp;
 pub mod app;

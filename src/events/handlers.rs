@@ -88,7 +88,7 @@ fn text<'a>(data: &'a serde_json::Map<String, Value>, field: &str) -> Result<&'a
     }
 }
 
-/// Jackson's `asString()`: strings as they are, numbers and booleans as text, containers empty.
+/// Text of a scalar: strings as they are, numbers and booleans as text, containers empty.
 fn as_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),

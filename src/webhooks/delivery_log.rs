@@ -106,7 +106,7 @@ impl Outcome {
     }
 }
 
-/// The first 500 characters (UTF-16 units, as Java's `substring`), or `None` for an empty body.
+/// The first 500 UTF-16 code units, or `None` for an empty body.
 pub fn snippet(body: &str) -> Option<String> {
     if body.is_empty() {
         return None;
@@ -288,9 +288,9 @@ impl Webhooks {
         let secret = match self.secrets.reveal(&owner.secret) {
             Ok(secret) => secret,
             Err(reason) => {
-                // Java rolled the claim back, so the delivery stayed due and was picked first by
-                // every retry run, starving the others. It now counts as a failed attempt (backoff,
-                // FAILED after the last one) without touching the subscription's failure counter.
+                // A failed attempt (backoff, FAILED after the last one) rather than a rollback,
+                // which would keep the delivery due and at the head of every retry run, starving
+                // the others. The subscription's failure counter is left alone.
                 tracing::error!(
                     "Webhook delivery {delivery_id}: the signing secret of subscription {} cannot \
                      be decrypted ({reason}); check WEBHOOKS_SECRET_ENCRYPTION_PASSWORD and \

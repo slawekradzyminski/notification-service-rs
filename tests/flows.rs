@@ -1,5 +1,4 @@
-//! Delivery, inbox, email, feed and import flows (Java `WebhookDeliveryFlowTest`,
-//! `WebhookInboxFlowTest`, `NotificationEmailFlowTest`, `EventFeedPollerTest`, `WebhookImportFlowTest`).
+//! Delivery, inbox, email, feed and import flows.
 
 mod common;
 

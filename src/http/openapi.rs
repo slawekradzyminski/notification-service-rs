@@ -1,7 +1,7 @@
 //! The `OpenAPI` document (`/v3/api-docs`, gateway `/notification/v3/api-docs`). The paths,
-//! schemas and descriptions are the Java service's springdoc output (`openapi/api-docs.json`);
-//! at run time the server URL is built from the gateway's `X-Forwarded-*` headers and the local
-//! outbox is left out with the JMS transport, as the Java customizers did.
+//! schemas and descriptions are a static document (`openapi/api-docs.json`); at run time the
+//! server URL is built from the gateway's `X-Forwarded-*` headers and the local outbox path is
+//! left out with the JMS transport.
 
 use std::fmt::Write as _;
 

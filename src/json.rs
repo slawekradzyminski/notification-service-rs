@@ -1,12 +1,11 @@
-//! JSON details that clients observe: instants written like Java's `DateTimeFormatter.ISO_INSTANT`
-//! (no fraction, or 3, 6 or 9 digits), and decimals written in plain notation like Jackson's
-//! `WRITE_BIGDECIMAL_AS_PLAIN` / `BigDecimal.toPlainString()`.
+//! JSON details that clients observe: instants in ISO-8601 UTC with no fraction or 3, 6 or 9
+//! digits, and decimals in plain notation (never an exponent).
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serializer;
 use serde_json::{Number, Value};
 
-/// `2026-11-10T20:40:33Z`, `...33.120Z`, `...33.120123Z`, as Jackson writes an `Instant`.
+/// `2026-11-10T20:40:33Z`, `...33.120Z`, `...33.120123Z`.
 pub fn instant(value: &DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
