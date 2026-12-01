@@ -159,4 +159,112 @@ mod tests {
         );
         assert_eq!(URL_SAFE_NO_PAD.encode([0xfb, 0xff]), "-_8");
     }
+
+    fn secrets() -> Secrets {
+        Secrets::new("local-development-webhook-key-change-me", SALT).unwrap()
+    }
+
+    #[test]
+    fn salts_must_be_even_length_hex_of_at_least_8_bytes() {
+        assert!(Secrets::new("pw", "5C0E2A7D9B13F4E8").is_ok(), "upper case");
+        assert!(Secrets::new("pw", "5c0e2a7d9b13f4e").is_err(), "odd length");
+        assert!(Secrets::new("pw", "5c0e2a7d9b13f4").is_err(), "7 bytes");
+        assert!(Secrets::new("pw", "").is_err());
+        assert!(
+            Secrets::new("pw", " 5c0e2a7d9b13f4e8").is_err(),
+            "no trimming"
+        );
+        assert!(Secrets::new("", SALT).is_err());
+    }
+
+    #[test]
+    fn configuration_errors_name_the_variable() {
+        assert_eq!(
+            Secrets::new("\t", SALT).err().unwrap().to_string(),
+            "WEBHOOKS_SECRET_ENCRYPTION_PASSWORD must be configured"
+        );
+        assert_eq!(
+            Secrets::new("pw", "x").err().unwrap().to_string(),
+            "WEBHOOKS_SECRET_ENCRYPTION_SALT must be at least 8 bytes in hexadecimal"
+        );
+    }
+
+    #[test]
+    fn unusable_stored_values_are_errors() {
+        let secrets = secrets();
+        assert!(matches!(secrets.reveal("zz"), Err(SecretError::NotHex(_))));
+        assert!(matches!(secrets.reveal("abc"), Err(SecretError::NotHex(_))));
+        assert!(matches!(secrets.reveal(""), Err(SecretError::TooShort)));
+        assert!(matches!(
+            secrets.reveal(&"00".repeat(31)),
+            Err(SecretError::TooShort)
+        ));
+        assert!(matches!(
+            secrets.reveal(&"00".repeat(32)),
+            Err(SecretError::Decrypt)
+        ));
+    }
+
+    #[test]
+    fn a_tampered_ciphertext_does_not_decrypt() {
+        let secrets = secrets();
+        let stored = secrets.protect("whsec_x");
+        let mut bytes = hex::decode(&stored).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert!(matches!(
+            secrets.reveal(&hex::encode(&bytes)),
+            Err(SecretError::Decrypt)
+        ));
+        let mut nonce = hex::decode(&stored).unwrap();
+        nonce[0] ^= 1;
+        assert!(secrets.reveal(&hex::encode(nonce)).is_err());
+    }
+
+    #[test]
+    fn stored_values_are_lower_case_hex_and_upper_case_also_decrypts() {
+        let secrets = secrets();
+        let stored = secrets.protect("whsec_ü😀");
+        assert!(
+            stored
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        assert_eq!(secrets.reveal(&stored.to_uppercase()).unwrap(), "whsec_ü😀");
+        assert_eq!(secrets.reveal(&secrets.protect("")).unwrap(), "");
+    }
+
+    #[test]
+    fn the_salt_is_part_of_the_key() {
+        let stored = secrets().protect("whsec_x");
+        let other_salt = Secrets::new(
+            "local-development-webhook-key-change-me",
+            "0123456789abcdef",
+        )
+        .unwrap();
+        assert!(other_salt.reveal(&stored).is_err());
+    }
+
+    #[test]
+    fn random_tokens_have_the_base64url_length_of_their_bytes() {
+        for (bytes, length) in [(0, 0), (1, 2), (3, 4), (24, 32), (32, 43)] {
+            let token = random_token(bytes);
+            assert_eq!(token.len(), length, "{bytes}");
+            assert!(
+                token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            );
+        }
+        assert_ne!(random_token(24), random_token(24));
+    }
+
+    #[test]
+    fn generated_secrets_decode_to_32_bytes() {
+        let secret = secrets().generate();
+        let decoded = URL_SAFE_NO_PAD
+            .decode(secret.strip_prefix(PREFIX).unwrap())
+            .unwrap();
+        assert_eq!(decoded.len(), 32);
+    }
 }

@@ -410,4 +410,198 @@ mod tests {
         assert_eq!(response.status, 500);
         assert_eq!(response.body, "ffffffffffffffff\r\nboom\r\n");
     }
+
+    async fn respond(raw: &[u8]) -> Result<Response, SendError> {
+        let mut stream: &[u8] = raw;
+        read_response(&mut stream, Instant::now() + Duration::from_secs(5)).await
+    }
+
+    #[tokio::test]
+    async fn reads_status_and_body_up_to_the_content_length() {
+        let response = respond(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nokEXTRA")
+            .await
+            .unwrap();
+        assert_eq!(
+            response,
+            Response {
+                status: 201,
+                body: "ok".into()
+            }
+        );
+        let no_length = respond(b"HTTP/1.1 200 OK\r\n\r\nall of it").await.unwrap();
+        assert_eq!(no_length.body, "all of it");
+    }
+
+    #[tokio::test]
+    async fn header_names_are_case_insensitive() {
+        let response = respond(b"HTTP/1.1 200 OK\r\nCONTENT-LENGTH: 1\r\n\r\nab")
+            .await
+            .unwrap();
+        assert_eq!(response.body, "a");
+        let chunked = respond(
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: gzip, Chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(chunked.body, "hi");
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_content_length_reads_to_the_cap() {
+        let response = respond(b"HTTP/1.1 200 OK\r\nContent-Length: lots\r\n\r\nbody")
+            .await
+            .unwrap();
+        assert_eq!(response.body, "body");
+    }
+
+    #[tokio::test]
+    async fn bodies_are_capped_at_4_kb() {
+        let mut raw = b"HTTP/1.1 500 Error\r\nContent-Length: 10000\r\n\r\n".to_vec();
+        raw.extend(std::iter::repeat_n(b'x', 10_000));
+        assert_eq!(respond(&raw).await.unwrap().body.len(), MAX_BODY_BYTES);
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_bodies_are_read_lossily() {
+        let response = respond(b"HTTP/1.1 200 OK\r\n\r\nA\xffB").await.unwrap();
+        assert_eq!(response.body, "A\u{FFFD}B");
+    }
+
+    #[tokio::test]
+    async fn informational_responses_are_skipped_up_to_a_limit() {
+        let response = respond(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status, 204);
+        let too_many = "HTTP/1.1 100 Continue\r\n\r\n".repeat(6) + "HTTP/1.1 200 OK\r\n\r\n";
+        assert_eq!(
+            respond(too_many.as_bytes()).await,
+            Err(SendError::Failed(
+                "IOException: Too many informational responses".into()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_oversized_heads_fail() {
+        assert_eq!(
+            respond(b"HTTP/1.1 200 OK\r\nX: y\r\n").await,
+            Err(SendError::Failed(
+                "IOException: Connection closed before the response headers ended".into()
+            ))
+        );
+        assert!(respond(b"").await.is_err());
+        let mut huge = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
+        huge.extend(std::iter::repeat_n(b'a', MAX_HEADER_BYTES));
+        huge.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(
+            respond(&huge).await,
+            Err(SendError::Failed(
+                "IOException: Response headers exceed 8192 bytes".into()
+            ))
+        );
+        assert_eq!(
+            respond(b"garbage\r\n\r\n").await,
+            Err(SendError::Failed(
+                "IOException: Malformed HTTP status line".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn status_codes_must_be_between_100_and_599() {
+        assert_eq!(status_code("HTTP/1.1 100 Continue"), Ok(100));
+        assert_eq!(status_code("HTTP/1.1 599"), Ok(599));
+        for line in [
+            "HTTP/1.1 99 Low",
+            "HTTP/1.1 600 High",
+            "HTTP/1.1",
+            "HTTP/2 200 OK",
+            "",
+        ] {
+            assert!(status_code(line).is_err(), "{line}");
+        }
+        assert_eq!(
+            status_code("HTTP/1.1 abc"),
+            Err(SendError::Failed(
+                "IOException: Malformed HTTP status code".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn non_default_ports_appear_in_the_host_header() {
+        assert!(request_head(&target(true, 80), &[], 0).contains("Host: hooks.example.com:80\r\n"));
+        assert!(request_head(&target(false, 80), &[], 0).contains("Host: hooks.example.com\r\n"));
+        let mut ipv6 = target(true, 8443);
+        ipv6.host = "2606:4700::1111".into();
+        assert!(request_head(&ipv6, &[], 0).contains("Host: [2606:4700::1111]:8443\r\n"));
+    }
+
+    #[test]
+    fn headers_are_written_in_the_given_order() {
+        let head = request_head(
+            &target(true, 443),
+            &[("B".into(), "2".into()), ("A".into(), "1".into())],
+            0,
+        );
+        let b = head.find("B: 2").unwrap();
+        let a = head.find("A: 1").unwrap();
+        assert!(b < a);
+        assert!(head.ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n"));
+    }
+
+    #[test]
+    fn chunk_extensions_and_leading_zeros_are_accepted() {
+        assert_eq!(dechunk(b"0005\r\nhello\r\n0\r\n\r\n").unwrap(), b"hello");
+        assert_eq!(
+            dechunk(b"A ; name=v\r\n0123456789\r\n0\r\n").unwrap(),
+            b"0123456789"
+        );
+        assert_eq!(dechunk(b"").unwrap(), b"");
+        assert_eq!(dechunk(b"5").unwrap(), b"", "no size line end yet");
+        assert_eq!(dechunk(b";x\r\nhello"), Err(DechunkError::MalformedSize));
+    }
+
+    #[test]
+    fn decoded_bodies_never_exceed_the_cap() {
+        let mut raw = Vec::new();
+        for _ in 0..3 {
+            raw.extend_from_slice(b"800\r\n");
+            raw.extend(std::iter::repeat_n(b'z', 0x800));
+            raw.extend_from_slice(b"\r\n");
+        }
+        assert_eq!(dechunk(&raw).unwrap().len(), MAX_BODY_BYTES);
+    }
+
+    #[test]
+    fn io_errors_are_named_like_java_exceptions() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            io_error(&Error::new(ErrorKind::ConnectionRefused, "x")),
+            SendError::Failed("ConnectException: Connection refused".into())
+        );
+        assert_eq!(
+            io_error(&Error::new(ErrorKind::TimedOut, "x")),
+            SendError::Timeout
+        );
+        assert_eq!(
+            io_error(&Error::new(ErrorKind::ConnectionReset, "reset by peer")),
+            SendError::Failed("SocketException: reset by peer".into())
+        );
+        assert_eq!(
+            io_error(&Error::other("boom")),
+            SendError::Failed("IOException: boom".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn connecting_without_addresses_fails() {
+        assert_eq!(
+            connect(&[], 443).await.unwrap_err(),
+            SendError::Failed("IOException: No address to connect to".into())
+        );
+    }
 }

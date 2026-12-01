@@ -481,4 +481,82 @@ mod tests {
         assert_eq!(snippet(""), None);
         assert_eq!(snippet(&"y".repeat(600)).unwrap().len(), 500);
     }
+
+    #[test]
+    fn delivered_outcomes_keep_the_status_and_a_snippet() {
+        let outcome = Outcome::delivered(204, "", 12);
+        assert!(outcome.success && !outcome.retryable);
+        assert_eq!(outcome.status_code, Some(204));
+        assert_eq!(outcome.response_snippet, None);
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.duration_ms, 12);
+        assert_eq!(
+            Outcome::delivered(200, "ok", 1).response_snippet.as_deref(),
+            Some("ok")
+        );
+    }
+
+    #[test]
+    fn failed_outcomes_are_retryable_and_rejected_ones_are_not() {
+        let failed = Outcome::failed(Some(503), "HTTP 503".into(), Some("busy"), 7);
+        assert!(!failed.success && failed.retryable);
+        assert_eq!(failed.status_code, Some(503));
+        assert_eq!(failed.response_snippet.as_deref(), Some("busy"));
+        let timeout = Outcome::failed(None, "timeout".into(), None, 5_000);
+        assert_eq!(
+            (timeout.status_code, timeout.response_snippet),
+            (None, None)
+        );
+        assert_eq!(
+            Outcome::failed(Some(500), "e".into(), Some(""), 1).response_snippet,
+            None
+        );
+        let rejected = Outcome::rejected("blocked".into(), 0);
+        assert!(!rejected.success && !rejected.retryable);
+        assert_eq!(rejected.error.as_deref(), Some("blocked"));
+    }
+
+    #[test]
+    fn snippets_count_utf16_units_and_keep_surrogate_pairs_whole() {
+        let emoji = "😀".repeat(300);
+        let cut = snippet(&emoji).unwrap();
+        assert_eq!(cut.chars().count(), 250);
+        let odd = format!("a{emoji}");
+        assert_eq!(snippet(&odd).unwrap().encode_utf16().count(), 499);
+        assert_eq!(snippet(&"é".repeat(500)).unwrap(), "é".repeat(500));
+    }
+
+    #[test]
+    fn truncation_to_zero_is_empty() {
+        assert_eq!(truncate_chars("abc", 0), "");
+        assert_eq!(truncate_chars("", 3), "");
+        assert_eq!(truncate_chars("abc", 3), "abc");
+    }
+
+    #[test]
+    fn backoff_saturates_for_huge_attempt_counts() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(backoff(21, minute), minute * (1 << 20));
+        assert_eq!(backoff(i32::MAX, minute), minute * (1 << 20));
+        assert_eq!(backoff(5, Duration::MAX), Duration::MAX);
+        assert_eq!(chrono_duration(Duration::MAX), chrono::Duration::MAX);
+    }
+
+    #[test]
+    fn attempt_debug_output_hides_the_secret() {
+        let attempt = Attempt {
+            delivery_id: Uuid::nil(),
+            subscription_id: 1,
+            username: "client".into(),
+            url: "https://hooks.example.com/".into(),
+            secret: "whsec_top_secret".into(),
+            event_type: "order.paid".into(),
+            payload: "{}".into(),
+            request_id: None,
+            traceparent: None,
+        };
+        let debug = format!("{attempt:?}");
+        assert!(!debug.contains("whsec_top_secret"));
+        assert!(debug.contains("<redacted>") && debug.contains("order.paid"));
+    }
 }
