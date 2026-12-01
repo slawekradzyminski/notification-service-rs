@@ -217,4 +217,113 @@ mod tests {
         let jms = load(EmailTransport::Jms);
         assert!(!jms["paths"].as_object().unwrap().contains_key(OUTBOX_PATH));
     }
+
+    #[test]
+    fn without_any_host_the_service_address_is_used() {
+        assert_eq!(base_url(&HeaderMap::new()), "http://localhost:4005");
+        assert_eq!(
+            base_url(&headers(&[("x-forwarded-proto", "https")])),
+            "http://localhost:4005"
+        );
+    }
+
+    #[test]
+    fn the_first_of_several_forwarded_values_is_used() {
+        assert_eq!(
+            base_url(&headers(&[
+                ("x-forwarded-proto", "https, http"),
+                ("x-forwarded-host", " shop.example , proxy.internal"),
+            ])),
+            "https://shop.example"
+        );
+    }
+
+    #[test]
+    fn the_forwarded_port_is_used_when_the_host_has_none() {
+        assert_eq!(
+            base_url(&headers(&[
+                ("x-forwarded-host", "shop.example"),
+                ("x-forwarded-port", "8080"),
+            ])),
+            "http://shop.example:8080"
+        );
+        assert_eq!(
+            base_url(&headers(&[
+                ("x-forwarded-proto", "https"),
+                ("x-forwarded-host", "shop.example:"),
+                ("x-forwarded-port", "8443"),
+            ])),
+            "https://shop.example:8443"
+        );
+    }
+
+    #[test]
+    fn default_ports_are_dropped_whatever_the_scheme_case() {
+        assert_eq!(
+            base_url(&headers(&[
+                ("x-forwarded-proto", "HTTPS"),
+                ("host", "a.example:443")
+            ])),
+            "HTTPS://a.example"
+        );
+        assert_eq!(
+            base_url(&headers(&[("host", "a.example:80")])),
+            "http://a.example"
+        );
+        assert_eq!(
+            base_url(&headers(&[("host", "a.example:443")])),
+            "http://a.example:443"
+        );
+        assert_eq!(base_url(&headers(&[("host", "[::1]")])), "http://[::1]");
+    }
+
+    #[test]
+    fn empty_forwarded_values_fall_back() {
+        assert_eq!(
+            base_url(&headers(&[
+                ("x-forwarded-host", " "),
+                ("host", "h.example:4005")
+            ])),
+            "http://h.example:4005"
+        );
+        assert_eq!(
+            base_url(&headers(&[
+                ("x-forwarded-proto", ""),
+                ("host", "h.example")
+            ])),
+            "http://h.example"
+        );
+    }
+
+    fn to_yaml(value: &Value) -> String {
+        let mut out = String::new();
+        yaml(value, 0, &mut out);
+        out
+    }
+
+    #[test]
+    fn yaml_nests_mappings_and_sequences() {
+        assert_eq!(
+            to_yaml(&json!({"a": {"b": [1, {"c": "x"}]}, "d": true})),
+            "\"a\":\n  \"b\":\n    - 1\n    -\n      \"c\": \"x\"\n\"d\": true\n"
+        );
+    }
+
+    #[test]
+    fn yaml_writes_scalars_and_empty_containers_as_json() {
+        assert_eq!(
+            to_yaml(&json!({"e": {}, "l": [], "n": null, "s": "a: b\n"})),
+            "\"e\": {}\n\"l\": []\n\"n\": null\n\"s\": \"a: b\\n\"\n"
+        );
+        assert_eq!(to_yaml(&json!("top")), "\"top\"\n");
+        assert_eq!(to_yaml(&json!({})), "{}\n");
+    }
+
+    #[test]
+    fn the_document_is_openapi_3_with_its_schemas() {
+        let document = load(EmailTransport::LocalOutbox);
+        assert!(document["openapi"].as_str().unwrap().starts_with("3."));
+        assert!(document["components"]["schemas"].as_object().is_some());
+        assert!(document.get("servers").is_none_or(Value::is_array));
+    }
 }

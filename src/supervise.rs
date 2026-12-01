@@ -113,4 +113,35 @@ mod tests {
         assert_eq!(panic_message(&String::from("owned")), "owned");
         assert_eq!(panic_message(&42), "non-string panic payload");
     }
+
+    #[test]
+    fn formatted_panics_carry_their_message() {
+        let payload = std::panic::catch_unwind(|| {
+            let n = 7;
+            panic!("worker {n} failed");
+        })
+        .unwrap_err();
+        assert_eq!(panic_message(payload.as_ref()), "worker 7 failed");
+        let literal = std::panic::catch_unwind(|| panic!("plain")).unwrap_err();
+        assert_eq!(panic_message(literal.as_ref()), "plain");
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_returns_is_not_restarted() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&runs);
+        let handle = supervise_with(
+            "once".into(),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            move || {
+                let counter = Arc::clone(&counter);
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        );
+        handle.await.unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
 }

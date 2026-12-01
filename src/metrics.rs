@@ -270,4 +270,136 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn numbers_are_written_like_micrometer() {
+        assert_eq!(number(0.0), "0.0");
+        assert_eq!(number(3.0), "3.0");
+        assert_eq!(number(-2.0), "-2.0");
+        assert_eq!(number(0.25), "0.25");
+        assert_eq!(number(f64::NAN), "NaN");
+        assert_eq!(number(1e15), "1000000000000000");
+    }
+
+    #[test]
+    fn label_values_are_escaped() {
+        assert_eq!(labels(&[]), "");
+        assert_eq!(
+            labels(&[("a", "x\"y".into()), ("b", "back\\slash\nline".into())]),
+            r#"{a="x\"y",b="back\\slash\nline"}"#
+        );
+    }
+
+    #[test]
+    fn every_status_class_has_its_outcome() {
+        let metrics = Metrics::default();
+        for status in [101, 204, 302, 404, 503, 999] {
+            metrics.record_request("GET", "/x", status, Duration::ZERO);
+        }
+        let text = metrics.render(0.0);
+        for outcome in [
+            "INFORMATIONAL",
+            "SUCCESS",
+            "REDIRECTION",
+            "CLIENT_ERROR",
+            "SERVER_ERROR",
+            "UNKNOWN",
+        ] {
+            assert!(
+                text.contains(&format!("outcome=\"{outcome}\"")),
+                "{outcome}"
+            );
+        }
+    }
+
+    #[test]
+    fn timers_keep_count_sum_and_max() {
+        let metrics = Metrics::default();
+        metrics.record_request("POST", "/r", 201, Duration::from_millis(250));
+        metrics.record_request("POST", "/r", 201, Duration::from_millis(500));
+        metrics.record_request("POST", "/r", 201, Duration::from_millis(250));
+        let text = metrics.render(0.0);
+        let labels = r#"{error="none",exception="none",method="POST",outcome="SUCCESS",status="201",uri="/r"}"#;
+        assert!(text.contains(&format!("http_server_requests_seconds_count{labels} 3\n")));
+        assert!(text.contains(&format!("http_server_requests_seconds_sum{labels} 1\n")));
+        assert!(text.contains(&format!("http_server_requests_seconds_max{labels} 0.5\n")));
+    }
+
+    #[test]
+    fn a_fresh_registry_has_only_the_gauge_and_process_metrics() {
+        let text = Metrics::new().render(0.0);
+        assert!(text.starts_with(
+            "# HELP notification_outbox_pending Webhook deliveries and emails waiting to be sent\n\
+             # TYPE notification_outbox_pending gauge\nnotification_outbox_pending 0.0\n"
+        ));
+        assert!(!text.contains("http_server_requests"));
+        assert!(!text.contains("_total"));
+        assert!(text.contains("\nprocess_start_time_seconds "));
+        assert!(text.contains("\nprocess_uptime_seconds "));
+        assert!(!Metrics::default().render(0.0).contains("process_"));
+    }
+
+    #[test]
+    fn counters_are_read_back_by_name_and_exact_tags() {
+        let metrics = Metrics::default();
+        let tags = vec![("endpoint", "/a".to_string())];
+        metrics.increment("security_rate_limit_allowed_total", tags.clone());
+        metrics.increment("security_rate_limit_allowed_total", tags.clone());
+        assert!(
+            (metrics.counter("security_rate_limit_allowed_total", &tags) - 2.0).abs()
+                < f64::EPSILON
+        );
+        assert!(
+            metrics
+                .counter("security_rate_limit_allowed_total", &[])
+                .abs()
+                < f64::EPSILON
+        );
+        assert!(
+            metrics
+                .counter("security_rate_limit_blocked_total", &tags)
+                .abs()
+                < f64::EPSILON
+        );
+    }
+
+    #[test]
+    fn counters_are_rendered_in_a_fixed_order_with_help_and_type() {
+        let metrics = Metrics::default();
+        metrics.increment(
+            "security_rate_limit_blocked_total",
+            vec![("endpoint", "/b".into())],
+        );
+        metrics.given_up("email");
+        let text = metrics.render(1.0);
+        let failed = text
+            .find("# TYPE notification_outbox_failed_total counter")
+            .unwrap();
+        let blocked = text
+            .find("# TYPE security_rate_limit_blocked_total counter")
+            .unwrap();
+        assert!(failed < blocked);
+        assert!(text.contains("# HELP security_rate_limit_blocked_total \n"));
+        assert!(!text.contains("security_rate_limit_allowed_total"));
+    }
+
+    #[test]
+    fn unlisted_counters_are_kept_but_not_rendered() {
+        let metrics = Metrics::default();
+        metrics.increment("something_else_total", Vec::new());
+        assert!((metrics.counter("something_else_total", &[]) - 1.0).abs() < f64::EPSILON);
+        assert!(!metrics.render(0.0).contains("something_else_total"));
+    }
+
+    #[test]
+    fn method_labels_are_exact_and_upper_case() {
+        for method in [
+            "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH",
+        ] {
+            assert_eq!(method_label(method), method);
+        }
+        for method in ["get", "Get", "", " GET", "QUERY"] {
+            assert_eq!(method_label(method), "OTHER", "{method:?}");
+        }
+    }
 }

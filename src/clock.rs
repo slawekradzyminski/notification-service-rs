@@ -57,7 +57,7 @@ fn truncate(at: DateTime<Utc>) -> DateTime<Utc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{Offset, TimeZone};
 
     #[test]
     fn the_clock_drops_what_the_database_cannot_store() {
@@ -67,5 +67,48 @@ mod tests {
         clock.advance(Duration::nanoseconds(999));
         assert_eq!(clock.now().timestamp_subsec_nanos(), 123_456_000);
         assert_eq!(Clock::system().now().timestamp_subsec_nanos() % 1_000, 0);
+    }
+
+    #[test]
+    fn a_fixed_clock_moves_only_when_told() {
+        let start = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        let clock = Clock::fixed(start);
+        assert_eq!(clock.now(), start);
+        assert_eq!(clock.now(), start);
+        clock.advance(Duration::seconds(90));
+        assert_eq!(clock.now(), start + Duration::seconds(90));
+        clock.advance(Duration::seconds(-30));
+        assert_eq!(clock.now(), start + Duration::minutes(1));
+        let later = Utc.timestamp_opt(1_800_000_000, 987_654_321).unwrap();
+        clock.set(later);
+        assert_eq!(clock.now().timestamp_subsec_nanos(), 987_654_000);
+    }
+
+    #[test]
+    fn clones_share_the_fixed_time() {
+        let clock = Clock::fixed(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
+        let copy = clock.clone();
+        copy.advance(Duration::hours(1));
+        assert_eq!(clock.now(), copy.now());
+    }
+
+    #[test]
+    fn the_system_clock_ignores_moves() {
+        let clock = Clock::system();
+        let before = clock.now();
+        clock.set(Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).unwrap());
+        clock.advance(Duration::days(-10_000));
+        assert!(clock.now() >= before);
+    }
+
+    #[test]
+    fn local_time_is_the_same_instant() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        let local = Clock::fixed(at).local_now();
+        let offset = Local.offset_from_utc_datetime(&at.naive_utc());
+        assert_eq!(
+            local,
+            (at + Duration::seconds(i64::from(offset.fix().local_minus_utc()))).naive_utc()
+        );
     }
 }

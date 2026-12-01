@@ -42,4 +42,21 @@ mod tests {
             vec![1]
         );
     }
+
+    #[test]
+    fn values_of_the_wrong_type_still_fail() {
+        for json in [
+            r#"{"events":"x"}"#,
+            r#"{"events":{}}"#,
+            r#"{"events":[null]}"#,
+        ] {
+            assert!(serde_json::from_str::<Page>(json).is_err(), "{json}");
+        }
+        assert_eq!(
+            serde_json::from_str::<Page>(r#"{"events":[]}"#)
+                .unwrap()
+                .events,
+            [] as [u32; 0]
+        );
+    }
 }
