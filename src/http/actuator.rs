@@ -1,4 +1,4 @@
-//! Spring Boot Actuator's endpoints as the stack uses them: `/actuator/health` (with the
+//! Operational endpoints as the stack uses them: `/actuator/health` (with the
 //! `liveness` and `readiness` probe groups; the database decides the overall status), the
 //! Prometheus scrape and the discovery page.
 
@@ -83,8 +83,7 @@ pub fn index(state: &AppState, headers: &HeaderMap) -> Response {
     let base = format!("{}/actuator", crate::http::openapi::base_url(headers));
     let mut links = serde_json::Map::new();
     links.insert("self".into(), json!({"href": base, "templated": false}));
-    // Actuator's order: prometheus, then health with its path template (no info contributors,
-    // so no info endpoint, as in the Java service).
+    // Order: prometheus, then health with its path template (there is no info endpoint).
     for endpoint in ["prometheus", "health"] {
         if state.config.exposes(endpoint) {
             links.insert(

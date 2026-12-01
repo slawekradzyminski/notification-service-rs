@@ -1,10 +1,8 @@
 //! The PostgreSQL pool and the schema migration.
 //!
-//! The migration is the Java service's Flyway script (`migrations/V1__notification_schema.sql`,
-//! byte for byte), applied with Flyway's own bookkeeping: the `flyway_schema_history` table, the
-//! same row and the same CRC32 checksum. A database migrated by the Java service is used as it is,
-//! and the Java service starts on a database this service migrated, so the two images can replace
-//! each other in both directions.
+//! Migrations (`migrations/V1__notification_schema.sql`) are applied with Flyway's bookkeeping:
+//! the `flyway_schema_history` table, its row layout and the CRC32 checksum. Databases already
+//! migrated by Flyway are used as they are, so the script must never change byte for byte.
 
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -43,8 +41,8 @@ pub fn connect_options(config: &DatabaseConfig) -> PgConnectOptions {
         .options([("search_path", config.schema.as_str())])
 }
 
-/// A small pool (the backend's PostgreSQL is shared and memory-capped), like the Java
-/// service's Hikari settings: 3 connections, 1 idle, 2 minutes idle timeout.
+/// A small pool (the backend's PostgreSQL is shared and memory-capped): 3 connections by
+/// default, 1 idle, 2 minutes idle timeout.
 pub fn pool(config: &DatabaseConfig) -> PgPool {
     PgPoolOptions::new()
         .max_connections(config.max_connections)
@@ -257,7 +255,7 @@ async fn create_history(
 }
 
 /// Whether a database error is about the data itself (SQLSTATE class 22 data exception or 23
-/// integrity constraint violation): Spring's `DataIntegrityViolationException`.
+/// integrity constraint violation).
 pub fn is_data_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(db)
         if db.code().is_some_and(|code| code.starts_with("22") || code.starts_with("23")))
@@ -274,7 +272,7 @@ mod tests {
 
     #[test]
     fn the_checksum_of_v1_is_the_one_flyway_recorded() {
-        // flyway_schema_history of a database migrated by the Java service 1.1.1.
+        // The checksum recorded in flyway_schema_history of existing databases.
         assert_eq!(flyway_checksum(MIGRATIONS[0].sql), 1_835_388_372);
     }
 

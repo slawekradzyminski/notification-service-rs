@@ -1,5 +1,5 @@
-//! `notification-service-rs [healthcheck]`. Any other argument (Compose passes the Java image's
-//! `-Xmx64m`) is ignored, so the image can replace the Java one without Compose changes.
+//! `notification-service-rs [healthcheck]`. Any other argument is ignored, so Compose files that
+//! still pass JVM flags such as `-Xmx64m` keep working.
 
 use std::process::ExitCode;
 use std::time::Duration;

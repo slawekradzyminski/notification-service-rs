@@ -101,10 +101,7 @@ pub fn validate(template: &str, properties: &Properties) -> Result<(), String> {
 /// # Errors
 ///
 /// See [`validate`].
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per template, as the Java switch"
-)]
+#[expect(clippy::too_many_lines, reason = "one arm per template")]
 pub fn render(
     username: &str,
     recipient_email: &str,

@@ -1,6 +1,7 @@
 # notification-service-rs contributor guide
 
-Rust port of `notification-service` (Java). Use English for everything in this repository.
+User webhooks and commerce emails for the Awesome Testing shop. Use English for everything in this
+repository.
 
 ## Verification
 
@@ -16,11 +17,13 @@ cargo test --locked
 Integration tests use `TEST_DATABASE_URL` (a `postgres://user:pass@host:port` server) when set;
 otherwise they start a throwaway PostgreSQL container (random local port, removed when the tests
 exit). Without Docker they fail when `CI` is set and print `SKIPPED:` and pass locally.
-Parity with the Java image: `scripts/parity/run.py` (see PORTING.md).
 
 ## Behaviour contract
 
-- Match the Java notification-service 1.1.1 as consumers observe it; record every intentional
-  difference in PORTING.md and, when it changes a response, in `ALLOWED` of `scripts/parity/run.py`.
+- Routes, status codes, JSON shapes and field order, messages, headers, the database schema,
+  broker messages, log fields and metric names are what consumers observe; change them only on
+  purpose and document it (README design notes, awesome-localstack
+  `docs/NOTIFICATION_SERVICE_CONTRACT.md`).
+- Keep environment variable names (including `SPRING_*`) for existing deployments.
 - After changing the Dockerfile or runtime behaviour, build the image and run
-  `scripts/container-smoke.sh` and the parity check.
+  `scripts/container-smoke.sh`.

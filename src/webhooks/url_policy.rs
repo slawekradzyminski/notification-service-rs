@@ -5,7 +5,7 @@
 //! A URL is accepted only when it is http(s) (http can be switched off), has no user info, targets
 //! port 80, 443 or a configured extra port, names a host with at least one dot that is not
 //! `localhost`, `*.localhost`, `*.local` or `*.internal`, and every address it resolves to is
-//! public. URLs are split the way `java.net.URI` splits them, so the messages are the Java ones.
+//! public. URLs are split by RFC 2396 rules, which decide the validation messages.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -149,12 +149,12 @@ impl From<&str> for Rejection {
     }
 }
 
-/// The parts of a hierarchical URI, as `java.net.URI` reports them.
+/// The parts of a hierarchical URI (RFC 2396).
 #[derive(Debug, PartialEq, Eq)]
 struct Uri<'a> {
     scheme: &'a str,
     authority: &'a str,
-    /// `None` when the authority is registry-based (Java's `getHost()` is null).
+    /// `None` when the authority is registry-based.
     host: Option<&'a str>,
     port: Option<u16>,
     path: &'a str,
@@ -294,7 +294,7 @@ fn host(uri: &Uri<'_>) -> Result<String, String> {
 const ABSOLUTE: &str = "URL must be absolute, for example https://example.com/hook";
 const INVALID: &str = "URL is not valid";
 
-/// Characters `java.net.URI` accepts outside escapes: unreserved, punctuation, reserved, and any
+/// Characters accepted outside escapes: unreserved, punctuation, reserved, and any
 /// non-ASCII character that is neither a control nor a space.
 fn legal(c: char) -> bool {
     if c.is_ascii() {
@@ -365,8 +365,7 @@ fn parse(url: &str) -> Result<Uri<'_>, String> {
     })
 }
 
-/// Host and port of a server-based authority; `(None, None)` when Java would fall back to a
-/// registry-based one (a host that is neither an IP literal nor a valid host name).
+/// Host and port of a server-based authority; `(None, None)` for a registry-based one (a host that is neither an IP literal nor a valid host name).
 fn server_authority(authority: &str) -> (Option<&str>, Option<u16>) {
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
     let (host, port_text) = if host_port.starts_with('[') {
@@ -425,7 +424,7 @@ fn is_host_name(host: &str) -> bool {
             && !label.starts_with('-')
             && !label.ends_with('-')
     };
-    // java.net.URI checks the first character of the last label only when there is more than one.
+    // The first character of the last label is checked only when there is more than one label.
     labels.iter().all(label_ok)
         && (labels.len() == 1
             || labels

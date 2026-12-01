@@ -1,5 +1,5 @@
-//! The endpoints. Parameters convert in the order the Java controller declared them, before any
-//! role check, as Spring resolved arguments before method security ran.
+//! The endpoints. Parameters convert in a fixed order, before any role check, so a request with
+//! a bad parameter gets a 400 even when the caller lacks the role.
 
 use axum::Json;
 use axum::body::{Body, Bytes};

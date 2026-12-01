@@ -1,10 +1,10 @@
-//! Spring Boot's duration and boolean syntax for configuration values, so the Java service's
-//! environment variables keep working unchanged: ISO-8601 (`PT5S`, `PT0.5S`, `P1D`) or the
-//! simple form (`10s`, `15m`, `1h`, `500ms`, `1d`); a bare number is milliseconds.
+//! Duration and boolean syntax for configuration values, as existing deployments write them:
+//! ISO-8601 (`PT5S`, `PT0.5S`, `P1D`) or the simple form (`10s`, `15m`, `1h`, `500ms`, `1d`); a
+//! bare number is milliseconds.
 
 use std::time::Duration;
 
-/// Parses a Spring Boot duration. Negative durations are rejected (none of the settings allow one).
+/// Parses a duration. Negative durations are rejected (none of the settings allow one).
 pub fn parse(value: &str) -> Result<Duration, String> {
     let text = value.trim();
     if text.is_empty() {
@@ -36,7 +36,7 @@ fn parse_simple(text: &str) -> Option<Duration> {
     Some(Duration::from_nanos(amount.checked_mul(nanos_per_unit)?))
 }
 
-/// `PnDTnHnMn.nS` (upper case). Years, months and weeks are not durations in Java either.
+/// `PnDTnHnMn.nS` (upper case). Years, months and weeks are rejected (not fixed lengths).
 fn parse_iso(text: &str) -> Option<Duration> {
     let rest = text.strip_prefix('P')?;
     if rest.is_empty() {
@@ -81,7 +81,7 @@ fn parse_iso(text: &str) -> Option<Duration> {
     Some(Duration::from_nanos(nanos))
 }
 
-/// Spring's string-to-boolean conversion: `true/on/yes/1` and `false/off/no/0`, any case.
+/// Booleans: `true/on/yes/1` and `false/off/no/0`, any case.
 pub fn parse_bool(value: &str) -> Result<bool, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "on" | "yes" | "1" => Ok(true),
@@ -95,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn iso_and_simple_forms_are_read_like_spring() {
+    fn iso_and_simple_forms_are_read() {
         assert_eq!(parse("PT5S"), Ok(Duration::from_secs(5)));
         assert_eq!(parse("PT30M"), Ok(Duration::from_mins(30)));
         assert_eq!(parse("pt1m"), Ok(Duration::from_secs(60)));
@@ -116,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn booleans_accept_springs_spellings() {
+    fn booleans_accept_on_off_yes_no_and_digits() {
         assert_eq!(parse_bool("TRUE"), Ok(true));
         assert_eq!(parse_bool("yes"), Ok(true));
         assert_eq!(parse_bool("off"), Ok(false));

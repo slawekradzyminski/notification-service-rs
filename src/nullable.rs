@@ -1,5 +1,5 @@
-//! Fields that may be missing **or `null`**. The backend is a Java/Jackson service and writes unset
-//! fields as an explicit `null`; `#[serde(default)]` only covers a missing field, so lists use
+//! Fields that may be missing **or `null`**. The backend writes unset fields as an explicit
+//! `null`; `#[serde(default)]` only covers a missing field, so lists use
 //! `#[serde(default, deserialize_with = "nullable::list")]` (see `ollama-mock-rs`).
 
 use serde::{Deserialize, Deserializer};

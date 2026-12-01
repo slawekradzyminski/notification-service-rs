@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_emails_serialize_like_the_java_outbox() {
+    fn stored_emails_serialize_in_the_outbox_shape() {
         let outbox = LocalOutbox::new(5);
         let at = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
         outbox.store(at, "email", email("a@x.io"));

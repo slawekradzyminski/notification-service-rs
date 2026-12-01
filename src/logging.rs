@@ -1,4 +1,4 @@
-//! Console logs in the Java service's two shapes: plain lines carrying `[traceId,requestId]`, or
+//! Console logs in two shapes: plain lines carrying `[traceId,requestId]`, or
 //! one ECS JSON object per line (`LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`) with `requestId`,
 //! `traceId` and `spanId` as fields. The ids come from the task-local correlation context.
 
@@ -112,7 +112,7 @@ where
         let thread = std::thread::current();
         let thread_name = thread.name().unwrap_or("worker");
         match self.format {
-            // Spring Boot's console layout with the Java service's `[traceId,requestId] ` pattern.
+            // Timestamp, level, pid, service, thread, `[traceId,requestId]`, logger, message.
             LogFormat::Plain => writeln!(
                 writer,
                 "{} {:>5} {} --- [{SERVICE}] [{thread_name:>15}] [{},{}] {:<40} : {message}",
@@ -124,7 +124,7 @@ where
                 metadata.target(),
             ),
             LogFormat::Ecs => {
-                // Spring Boot 4's nested ECS layout, field order included.
+                // Nested ECS layout; log tooling depends on the field order.
                 let mut line = Map::new();
                 line.insert("@timestamp".into(), json!(crate::json::instant(&now)));
                 line.insert(
@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ecs_lines_have_springs_field_order_and_the_correlation_ids() {
+    async fn ecs_lines_have_the_fixed_field_order_and_the_correlation_ids() {
         let lines = capture(LogFormat::Ecs, async {
             correlation::scope(context(), async {
                 tracing::warn!(target: "webhooks", "Delivery failed");

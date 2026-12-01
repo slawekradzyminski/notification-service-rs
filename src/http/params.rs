@@ -1,6 +1,7 @@
-//! Request bodies and parameters, read the way Spring MVC and Jackson read them, so a malformed
-//! request gets the Java service's answer: `{"error": ...}` for a parameter that does not convert,
-//! a field-to-message map for an invalid body, 415 for an unsupported content type.
+//! Request bodies and parameters. A malformed request gets the documented answer: `{"error": ...}`
+//! for a parameter that does not convert, a field-to-message map for an invalid body, 415 for an
+//! unsupported content type. Conversion is lenient where clients rely on it (hex numbers, scalars
+//! as strings).
 
 use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::Value;
@@ -23,7 +24,7 @@ fn abbreviate(value: &str) -> String {
     }
 }
 
-/// Spring's number conversion: trimmed, an optional sign, decimal or `0x`/`#` hex.
+/// Whole-number conversion: trimmed, an optional sign, decimal or `0x`/`#` hex.
 fn parse_whole<T: TryFrom<i128>>(text: &str) -> Option<T> {
     let trimmed = text.trim();
     let (negative, digits) = match trimmed.as_bytes().first() {
@@ -57,7 +58,7 @@ pub fn whole<T: TryFrom<i128>>(name: &str, value: &str) -> Result<T, ApiError> {
     })
 }
 
-/// An `int` query parameter with a default; an empty value takes the default, as in Spring.
+/// An `int` query parameter with a default; an empty value takes the default.
 pub fn int_param(query: &[(String, String)], name: &str, default: i32) -> Result<i32, ApiError> {
     match first(query, name) {
         None => Ok(default),
@@ -151,8 +152,7 @@ fn hex_value(byte: Option<&u8>) -> Option<u8> {
 }
 
 /// The JSON body of a `@RequestBody`: the content type must be JSON, an empty or `null` body is
-/// "required", unreadable JSON is "malformed". Trailing content after the value is ignored, as
-/// Jackson does.
+/// "required", unreadable JSON is "malformed". Trailing content after the value is ignored.
 pub fn json_body(headers: &HeaderMap, body: &[u8]) -> Result<Value, ApiError> {
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -199,7 +199,7 @@ pub fn json_body(headers: &HeaderMap, body: &[u8]) -> Result<Value, ApiError> {
     }
 }
 
-/// Jackson's lenient scalar-to-string coercion: strings, numbers and booleans become text.
+/// Lenient scalar-to-string coercion: strings, numbers and booleans become text.
 fn string_field(name: &str, value: &Value) -> Result<Option<String>, ApiError> {
     match value {
         Value::Null => Ok(None),
@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn whole_numbers_reject_what_spring_rejects() {
+    fn whole_numbers_reject_malformed_text() {
         for bad in [
             "", " ", "-", "+", "0x", "#", "1_000", "1.0", "1e3", "+-1", "--1", "١", "0xg", "12a",
         ] {

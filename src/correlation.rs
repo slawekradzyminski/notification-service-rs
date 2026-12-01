@@ -1,7 +1,7 @@
 //! Correlation ids shared by every hop: `X-Request-Id` (1-128 characters of `[A-Za-z0-9._-]`) and
 //! the W3C `traceparent` (`00-<32 hex>-<16 hex>-<2 hex>`, neither id all zeros). While a request, a
 //! delivery attempt or a feed event is handled, a task-local [`Context`] holds the request id, the
-//! trace id and this hop's span id; every log line carries them (the Java service's MDC).
+//! trace id and this hop's span id; every log line carries them.
 
 use rand::RngExt;
 

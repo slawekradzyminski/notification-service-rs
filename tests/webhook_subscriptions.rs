@@ -1,4 +1,4 @@
-//! The subscription endpoints (Java `WebhookSubscriptionEndpointsTest`): CRUD, validation, the SSRF
+//! The subscription endpoints: CRUD, validation, the SSRF
 //! guard, limits, ownership and the admin list.
 
 mod common;

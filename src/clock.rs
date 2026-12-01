@@ -30,8 +30,7 @@ impl Clock {
         }
     }
 
-    /// Local wall-clock time for the `timestamp` (without time zone) columns, as Java's
-    /// `LocalDateTime.now(clock)` with the system zone wrote them.
+    /// Local wall-clock time in the system zone, for the `timestamp` (without time zone) columns.
     pub fn local_now(&self) -> NaiveDateTime {
         self.now().with_timezone(&Local).naive_local()
     }

@@ -1,5 +1,6 @@
 //! User webhooks: subscriptions, signed deliveries with a delivery log and retries, built-in
-//! inboxes, and the one-time import from the backend. The API is backend 3.20.1's, unchanged.
+//! inboxes, and the one-time import of the backend's webhooks. The API keeps the backend's original
+//! paths and shapes.
 
 pub mod address_rules;
 pub mod delivery_log;

@@ -1,7 +1,7 @@
 //! Test support: a disposable PostgreSQL container (one per machine, a fresh database per test),
 //! an in-process fake backend (JWKS, event feed, webhook export), a stub webhook receiver, token
-//! minting and a [`TestApp`] that drives the router in-process, as the Java flow tests did with
-//! `FakeBackend`, a `MutableClock`, stub DNS and a local receiver.
+//! minting and a [`TestApp`] that drives the router in-process with a mutable clock and stub
+//! DNS.
 //!
 //! PostgreSQL: `TEST_DATABASE_URL` (a `postgres://user:pass@host:port` server URL; the older
 //! `NOTIFICATION_TEST_DATABASE_URL` still works), or else a throwaway container of the production

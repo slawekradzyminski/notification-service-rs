@@ -1,6 +1,6 @@
-//! API error bodies, the Java service's (and so the backend's) shapes: `{"message": ...}`,
-//! one-message-per-field validation maps, `{"error": ...}` for parameters that do not convert, and
-//! Spring Boot's default body for an unexpected failure.
+//! API error bodies, in the backend's shapes: `{"message": ...}`, one-message-per-field validation
+//! maps, `{"error": ...}` for parameters that do not convert, and
+//! `{timestamp, status, error, path}` for an unexpected failure.
 
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -13,7 +13,7 @@ pub enum ApiError {
     Message(StatusCode, String),
     /// 400 with `{"<field>": "<message>", ...}` (also `{"error": ...}` for a parameter).
     Fields(Vec<(String, String)>),
-    /// 500 with Spring Boot's default error attributes.
+    /// 500 with `{timestamp, status, error, path}`.
     Internal(String),
 }
 
@@ -51,7 +51,7 @@ impl ApiError {
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
         // A unique constraint the service did not check first (two concurrent creates) is a
-        // conflict, as Spring's DataIntegrityViolationException handler answered.
+        // conflict.
         if let sqlx::Error::Database(db) = &error
             && db.code().is_some_and(|code| code.starts_with("23"))
         {
@@ -61,7 +61,7 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
-/// Spring's `application/json` (the controller advice wrote no charset).
+/// `application/json` without a charset parameter.
 pub fn json_response(status: StatusCode, body: &Value) -> Response {
     let mut response = (status, Json(body)).into_response();
     response.headers_mut().insert(
@@ -99,7 +99,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Marks a 500 so the router can add the request path to Spring's error body.
+/// Marks a 500 so the router can add the request path to the error body.
 #[derive(Clone, Copy)]
 pub struct InternalError;
 

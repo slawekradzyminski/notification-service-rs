@@ -1,5 +1,5 @@
-//! Rows of the webhook tables and the JSON shapes of the API (field order and null handling as
-//! Jackson wrote the Java DTOs).
+//! Rows of the webhook tables and the JSON shapes of the API (field order and explicit nulls are
+//! part of the contract).
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -201,7 +201,7 @@ pub struct Page<T> {
     pub total_pages: i64,
 }
 
-/// Page number (negative clamped to 0) and size (clamped to 1-100), as the Java services clamp.
+/// Page number (negative clamped to 0) and size (clamped to 1-100), as the other services clamp.
 pub fn paging(page: i32, size: i32) -> (i64, i64) {
     (i64::from(page.max(0)), i64::from(size.clamp(1, 100)))
 }

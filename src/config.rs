@@ -1,6 +1,6 @@
-//! Settings read from the environment, with the Java service's variable names, defaults and
-//! profiles (`SPRING_PROFILES_ACTIVE=docker` switches the defaults to the Compose network and
-//! makes `NOTIFICATION_SERVICE_TOKEN` mandatory), so the image is a drop-in replacement.
+//! Settings read from the environment. Variable names (including the `SPRING_*` ones) and the
+//! profile list are kept for compatibility with existing deployments: `SPRING_PROFILES_ACTIVE=docker`
+//! switches the defaults to the Compose network and makes `NOTIFICATION_SERVICE_TOKEN` mandatory.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,7 +11,7 @@ use crate::durations;
 /// Where commerce emails go (`NOTIFICATION_EMAIL_TRANSPORT`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmailTransport {
-    /// Artemis queue `email` (the Java service's `jms` transport).
+    /// Artemis queue `email` (transport name `jms`).
     Jms,
     /// In memory, read with `GET /api/v1/local/notifications/outbox`.
     LocalOutbox,
@@ -28,7 +28,7 @@ impl EmailTransport {
         }
     }
 
-    /// The name the logs use (`JMS`, `LOCAL_OUTBOX`), as the Java enum printed it.
+    /// The name the logs use (`JMS`, `LOCAL_OUTBOX`).
     pub fn name(self) -> &'static str {
         match self {
             Self::Jms => "JMS",
@@ -357,7 +357,7 @@ impl Config {
         Self::load(&Settings::from_env())
     }
 
-    /// Reads every setting; an invalid value is a start-up error, as in Spring.
+    /// Reads every setting; an invalid value is a start-up error.
     pub fn load(s: &Settings) -> Result<Self, String> {
         let default_db_host = if s.docker { "postgres" } else { "localhost" };
         let database = database(
@@ -378,7 +378,7 @@ impl Config {
         };
         let service_token = match s.raw("NOTIFICATION_SERVICE_TOKEN") {
             Some(token) => token.to_string(),
-            // Spring fails on the unresolvable ${NOTIFICATION_SERVICE_TOKEN} of the docker profile.
+            // The docker profile has no default token: refuse to start without one.
             None if s.docker => {
                 return Err(
                     "NOTIFICATION_SERVICE_TOKEN is required with the docker profile".into(),
@@ -564,8 +564,8 @@ fn rate_limit(s: &Settings) -> Result<RateLimitConfig, String> {
     })
 }
 
-/// Reads the Java service's JDBC URL (`jdbc:postgresql://host:port/db?currentSchema=...`) or a
-/// plain `postgres://` URL.
+/// Reads a JDBC-style URL (`jdbc:postgresql://host:port/db?currentSchema=...`, the form existing
+/// deployments use) or a plain `postgres://` URL.
 pub fn database(
     url: &str,
     username: String,

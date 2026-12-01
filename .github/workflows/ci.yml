@@ -44,7 +44,7 @@ jobs:
         run: cargo test --locked
       - name: Build runtime image
         run: docker build --tag notification-service-rs:ci .
-      - name: Container contract (the Java service's native-smoke script)
+      - name: Container contract
         run: |
           scripts/container-smoke.sh notification-service-rs:ci
           SMOKE_TRACING=true scripts/container-smoke.sh notification-service-rs:ci
