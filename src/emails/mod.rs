@@ -383,4 +383,76 @@ mod tests {
         outbox.clear();
         assert!(outbox.all().is_empty());
     }
+
+    use chrono::TimeZone;
+
+    #[test]
+    fn masking_keeps_only_the_first_character_and_the_domain() {
+        assert_eq!(mask_recipient("a@"), "a***@");
+        assert_eq!(mask_recipient("ab@c@d"), "a***@c@d");
+        assert_eq!(mask_recipient(""), "***");
+        assert_eq!(mask_recipient("😀x@x.io"), "😀***@x.io");
+    }
+
+    #[test]
+    fn a_zero_capacity_outbox_keeps_one_email() {
+        let outbox = LocalOutbox::new(0);
+        for n in 0..2 {
+            outbox.store(Utc::now(), "email", email(&format!("{n}@x.io")));
+        }
+        assert_eq!(outbox.all().len(), 1);
+        assert_eq!(outbox.all()[0].payload.to, "1@x.io");
+    }
+
+    fn email(to: &str) -> Email {
+        Email {
+            to: to.into(),
+            subject: "S".into(),
+            message: "M".into(),
+            template: "ORDER_DELIVERED".into(),
+            properties: vec![("orderId".into(), "1".into())],
+        }
+    }
+
+    #[test]
+    fn stored_emails_serialize_like_the_java_outbox() {
+        let outbox = LocalOutbox::new(5);
+        let at = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        outbox.store(at, "email", email("a@x.io"));
+        assert_eq!(
+            serde_json::to_string(&outbox.all()).unwrap(),
+            r#"[{"timestamp":"2026-11-10T12:00:00Z","destination":"email","payload":{"to":"a@x.io","subject":"S","message":"M","template":"ORDER_DELIVERED","properties":{"orderId":"1"}}}]"#
+        );
+    }
+
+    #[test]
+    fn email_rows_are_shown_with_a_masked_recipient() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        let row = EmailRow {
+            id: Uuid::nil(),
+            request_id: Uuid::nil(),
+            event_id: Uuid::nil(),
+            username: "client".into(),
+            recipient_email: "client@example.com".into(),
+            template: "ORDER_DELIVERED".into(),
+            subject: "Order #1 was delivered".into(),
+            message: "secret body".into(),
+            properties: "{}".into(),
+            status: "FAILED".into(),
+            attempts: 10,
+            next_attempt_at: None,
+            sent_at: None,
+            last_error: Some("broker down".into()),
+            created_at: at,
+            updated_at: at,
+            correlation_request_id: None,
+            traceparent: None,
+        };
+        let json = serde_json::to_string(&NotificationEmailDto::from(&row)).unwrap();
+        assert_eq!(
+            json,
+            r#"{"id":"00000000-0000-0000-0000-000000000000","template":"ORDER_DELIVERED","subject":"Order #1 was delivered","status":"FAILED","recipientMasked":"c***@example.com","attempts":10,"createdAt":"2026-11-10T12:00:00Z","updatedAt":"2026-11-10T12:00:00Z","sentAt":null,"failureReason":"broker down"}"#
+        );
+        assert!(!json.contains("secret body"));
+    }
 }

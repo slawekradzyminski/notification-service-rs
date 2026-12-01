@@ -439,4 +439,204 @@ mod tests {
             "properties.orderId is required for ORDER_DELIVERED"
         );
     }
+
+    #[test]
+    fn unknown_templates_are_rejected_by_name() {
+        assert_eq!(
+            validate("WELCOME", &Vec::new()).unwrap_err(),
+            "No customer email template WELCOME"
+        );
+        assert_eq!(
+            render("c", "c@x.io", "order_shipped", &Vec::new()).unwrap_err(),
+            "No customer email template order_shipped"
+        );
+        assert!(validate("", &Vec::new()).is_err());
+    }
+
+    #[test]
+    fn required_properties_are_checked_in_their_listed_order() {
+        assert_eq!(
+            validate("ORDER_SHIPPED", &Vec::new()).unwrap_err(),
+            "properties.orderId is required for ORDER_SHIPPED"
+        );
+        assert_eq!(
+            validate("ORDER_SHIPPED", &props(&[("orderId", "1")])).unwrap_err(),
+            "properties.carrier is required for ORDER_SHIPPED"
+        );
+        assert_eq!(
+            validate(
+                "ORDER_SHIPPED",
+                &props(&[("orderId", "1"), ("carrier", "\t")])
+            )
+            .unwrap_err(),
+            "properties.carrier is required for ORDER_SHIPPED"
+        );
+    }
+
+    #[test]
+    fn the_first_of_duplicate_properties_is_used() {
+        let email = render(
+            "c",
+            "c@x.io",
+            "ORDER_DELIVERED",
+            &props(&[("orderId", "1"), ("orderId", "2")]),
+        )
+        .unwrap();
+        assert_eq!(email.subject, "Order #1 was delivered");
+        assert_eq!(
+            validate(
+                "ORDER_DELIVERED",
+                &props(&[("orderId", " "), ("orderId", "2")])
+            )
+            .unwrap_err(),
+            "properties.orderId is required for ORDER_DELIVERED"
+        );
+    }
+
+    #[test]
+    fn blank_optional_properties_are_left_out() {
+        let returned = render(
+            "c",
+            "c@x.io",
+            "RETURN_UPDATED",
+            &props(&[
+                ("returnId", "5"),
+                ("orderId", "17"),
+                ("status", "OPEN"),
+                ("refundAmount", " "),
+                ("note", ""),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            returned.message,
+            "Hi c,\n\nYour return #5 for order #17 is now OPEN."
+        );
+        let points = render(
+            "c",
+            "c@x.io",
+            "LOYALTY_POINTS_EARNED",
+            &props(&[("points", "1"), ("balance", "2"), ("orderId", " ")]),
+        )
+        .unwrap();
+        assert!(points.message.contains("loyalty points. Your balance"));
+        let failed = render(
+            "c",
+            "c@x.io",
+            "PAYMENT_FAILED",
+            &props(&[
+                ("orderId", "1"),
+                ("failureCode", "CODE"),
+                ("failureMessage", " "),
+            ]),
+        )
+        .unwrap();
+        assert!(failed.message.contains("failed: CODE."));
+    }
+
+    #[test]
+    fn a_blank_currency_is_usd_and_any_other_is_kept_verbatim() {
+        let currency = |value: &str| {
+            render(
+                "c",
+                "c@x.io",
+                "GIFT_CARD_ISSUED",
+                &props(&[("code", "G"), ("amount", "5"), ("currency", value)]),
+            )
+            .unwrap()
+            .message
+        };
+        assert!(currency(" ").contains("worth 5 USD was"));
+        assert!(currency("eur").contains("worth 5 eur was"));
+        assert!(currency(" PLN ").contains("worth 5  PLN  was"));
+    }
+
+    #[test]
+    fn remaining_templates_render_their_exact_text() {
+        let shipment = props(&[
+            ("orderId", "3"),
+            ("carrier", "UPS"),
+            ("trackingNumber", "T9"),
+        ]);
+        let out = render("ann", "a@x.io", "SHIPMENT_OUT_FOR_DELIVERY", &shipment).unwrap();
+        assert_eq!(out.subject, "Order #3 is out for delivery");
+        assert_eq!(
+            out.message,
+            "Hi ann,\n\nYour order #3 is out for delivery with UPS today. Tracking number: T9."
+        );
+        let failed = render("ann", "a@x.io", "SHIPMENT_DELIVERY_FAILED", &shipment).unwrap();
+        assert_eq!(failed.subject, "Delivery of order #3 failed");
+        assert_eq!(
+            failed.message,
+            "Hi ann,\n\nUPS could not deliver your order #3. The courier will try again. Tracking number: T9."
+        );
+        let stock = render(
+            "ann",
+            "a@x.io",
+            "BACK_IN_STOCK",
+            &props(&[("productId", "8"), ("productName", "Kawa ☕")]),
+        )
+        .unwrap();
+        assert_eq!(stock.subject, "Kawa ☕ is back in stock");
+        assert_eq!(
+            stock.message,
+            "Hi ann,\n\nKawa ☕ from your wishlist is available again. Order soon, stock is limited."
+        );
+        assert_eq!(
+            render(
+                "ann",
+                "a@x.io",
+                "ORDER_DELIVERED",
+                &props(&[("orderId", "3")])
+            )
+            .unwrap()
+            .message,
+            "Hi ann,\n\nYour order #3 was delivered. You can now review the products and request a return within 30 days."
+        );
+    }
+
+    #[test]
+    fn the_email_carries_recipient_and_template() {
+        let email = render(
+            "żaneta",
+            "z@x.io",
+            "ORDER_DELIVERED",
+            &props(&[("orderId", "1")]),
+        )
+        .unwrap();
+        assert_eq!(email.to, "z@x.io");
+        assert_eq!(email.template, "ORDER_DELIVERED");
+        assert!(email.message.starts_with("Hi żaneta,\n\n"));
+    }
+
+    #[test]
+    fn email_json_has_the_dto_field_order_and_string_properties() {
+        let email = render(
+            "c",
+            "c@x.io",
+            "ORDER_DELIVERED",
+            &props(&[("orderId", "1"), ("a", "2")]),
+        )
+        .unwrap();
+        let json = email.to_json();
+        let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["to", "subject", "message", "template", "properties"]);
+        assert_eq!(
+            json["properties"].to_string(),
+            r#"{"orderId":"1","a":"2","username":"c"}"#
+        );
+        assert_eq!(
+            serde_json::to_value(&email).unwrap()["properties"][0][0],
+            "orderId"
+        );
+        assert_eq!(properties_json(&Vec::new()).to_string(), "{}");
+    }
+
+    #[test]
+    fn there_are_ten_distinct_templates() {
+        let mut names = TEMPLATES.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 10);
+    }
 }
