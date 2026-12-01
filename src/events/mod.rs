@@ -407,3 +407,56 @@ impl Events {
         Ok(Some(work))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::testing::database_error;
+
+    #[test]
+    fn every_error_kind_has_its_message() {
+        assert_eq!(EventError::Poison("p".into()).message(), "p");
+        assert_eq!(EventError::Infrastructure("i".into()).message(), "i");
+        assert_eq!(EventError::Unexpected("u".into()).message(), "u");
+    }
+
+    #[test]
+    fn data_violations_are_poison_and_other_database_errors_infrastructure() {
+        assert!(matches!(
+            EventError::from(database_error(Some("23505"))),
+            EventError::Poison(_)
+        ));
+        assert!(matches!(
+            EventError::from(database_error(Some("22003"))),
+            EventError::Poison(_)
+        ));
+        assert!(matches!(
+            EventError::from(database_error(Some("40P01"))),
+            EventError::Infrastructure(_)
+        ));
+        assert!(matches!(
+            EventError::from(sqlx::Error::PoolTimedOut),
+            EventError::Infrastructure(_)
+        ));
+    }
+
+    #[test]
+    fn the_feed_is_asked_for_the_sorted_handled_types() {
+        let types = Events::types();
+        assert_eq!(types.len(), 9);
+        assert!(types.is_sorted());
+        assert!(types.iter().any(|name| name == "notification.requested"));
+        assert!(!types.iter().any(|name| name == "webhook.ping"));
+    }
+
+    #[test]
+    fn after_commit_work_starts_empty() {
+        assert_eq!(
+            AfterCommit::default(),
+            AfterCommit {
+                deliveries: Vec::new(),
+                emails: Vec::new()
+            }
+        );
+    }
+}

@@ -193,4 +193,58 @@ mod tests {
         assert!(parse("not json", None).is_err());
         assert!(parse(r#"{"sequence":1}"#, None).is_err());
     }
+
+    const ID: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    #[test]
+    fn events_need_an_id_and_a_type() {
+        assert_eq!(
+            parse(&format!(r#"{{"id":"{ID}"}}"#), None).unwrap_err(),
+            "Event message has no id or type"
+        );
+        assert_eq!(
+            parse(r#"{"type":"order.paid"}"#, None).unwrap_err(),
+            "Event message has no id or type"
+        );
+        assert!(
+            parse(r#"{"id":"nope","type":"order.paid"}"#, None)
+                .unwrap_err()
+                .starts_with("Event message is not a feed event: ")
+        );
+        assert!(parse("", None).is_err());
+        assert!(parse("[]", None).is_err());
+    }
+
+    #[test]
+    fn a_minimal_event_is_enough() {
+        let event = parse(&format!(r#"{{"id":"{ID}","type":"order.paid"}}"#), None).unwrap();
+        assert_eq!(event.type_name(), "order.paid");
+        assert_eq!(event.sequence, 0);
+        assert!(event.data.is_none() && event.trace_id.is_none());
+    }
+
+    #[test]
+    fn an_invalid_traceparent_keeps_the_events_own_ids() {
+        let body = format!(
+            r#"{{"id":"{ID}","type":"order.paid","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7"}}"#
+        );
+        for header in [
+            "00-00000000000000000000000000000000-b7ad6b7169203331-01",
+            "00-0AF7651916CD43DD8448EB211C80319C-b7ad6b7169203331-01",
+            "",
+        ] {
+            let event = parse(&body, Some(header)).unwrap();
+            assert_eq!(
+                event.trace_id.as_deref(),
+                Some("4bf92f3577b34da6a3ce929d0e0e4736"),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn queue_names_follow_any_address() {
+        assert_eq!(queue_of("a"), "a::a.notification-service");
+        assert_eq!(queue_of(""), "::.notification-service");
+    }
 }

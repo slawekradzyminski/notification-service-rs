@@ -106,7 +106,6 @@ pub struct InternalError;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::borrow::Cow;
 
     async fn body(response: Response) -> Value {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -197,45 +196,8 @@ mod tests {
         assert_eq!(body.as_object().unwrap().len(), 3);
     }
 
-    #[derive(Debug)]
-    struct FakeDbError(Option<&'static str>);
-
-    impl std::fmt::Display for FakeDbError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("fake database error")
-        }
-    }
-
-    impl std::error::Error for FakeDbError {}
-
-    impl sqlx::error::DatabaseError for FakeDbError {
-        fn message(&self) -> &'static str {
-            "fake database error"
-        }
-
-        fn code(&self) -> Option<Cow<'_, str>> {
-            self.0.map(Cow::Borrowed)
-        }
-
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
-            self
-        }
-
-        fn kind(&self) -> sqlx::error::ErrorKind {
-            sqlx::error::ErrorKind::Other
-        }
-    }
-
     fn db_error(code: Option<&'static str>) -> ApiError {
-        ApiError::from(sqlx::Error::Database(Box::new(FakeDbError(code))))
+        ApiError::from(crate::db::testing::database_error(code))
     }
 
     #[test]
