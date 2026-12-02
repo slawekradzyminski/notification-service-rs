@@ -49,7 +49,7 @@ fn parse_iso(text: &str) -> Option<Duration> {
     let mut nanos: u128 = 0;
     if !days_part.is_empty() {
         let days: u128 = days_part.strip_suffix('D')?.parse().ok()?;
-        nanos += days * 86_400 * 1_000_000_000;
+        nanos = nanos.checked_add(days.checked_mul(86_400 * 1_000_000_000)?)?;
     }
     if let Some(mut time) = time_part {
         if time.is_empty() {
@@ -58,7 +58,7 @@ fn parse_iso(text: &str) -> Option<Duration> {
         for (suffix, unit) in [('H', 3_600_000_000_000u128), ('M', 60_000_000_000)] {
             if let Some(index) = time.find(suffix) {
                 let value: u128 = time[..index].parse().ok()?;
-                nanos += value * unit;
+                nanos = nanos.checked_add(value.checked_mul(unit)?)?;
                 time = &time[index + 1..];
             }
         }
@@ -74,7 +74,11 @@ fn parse_iso(text: &str) -> Option<Duration> {
             } else {
                 format!("{fraction:0<9}").parse().ok()?
             };
-            nanos += whole * 1_000_000_000 + fraction_nanos;
+            nanos = nanos.checked_add(
+                whole
+                    .checked_mul(1_000_000_000)?
+                    .checked_add(fraction_nanos)?,
+            )?;
         }
     }
     let nanos = u64::try_from(nanos).ok()?;
@@ -179,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: a huge ISO day count overflows u128 and panics (debug) instead of Err"]
     fn huge_iso_day_counts_are_errors_not_panics() {
         assert!(parse("P99999999999999999999999999999999D").is_err());
     }
