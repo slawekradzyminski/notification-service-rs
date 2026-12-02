@@ -1,6 +1,6 @@
 [package]
 name = "notification-service-rs"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 rust-version = "1.100"
 description = "notification-service: user webhooks and commerce emails for the Awesome Testing shop"
