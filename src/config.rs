@@ -580,11 +580,21 @@ pub fn database(
         .ok_or_else(invalid)?;
     let (location, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, database) = location.split_once('/').unwrap_or((location, ""));
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if !host.ends_with(']') || authority.starts_with('[') => {
-            (host, port.parse().map_err(|_| invalid())?)
+    let (host, port) = if authority.starts_with('[') {
+        // A bracketed IPv6 host: the port, if any, follows the closing bracket.
+        let closing = authority.find(']').ok_or_else(invalid)?;
+        match &authority[closing + 1..] {
+            "" => (&authority[..=closing], 5432),
+            after => {
+                let port = after.strip_prefix(':').ok_or_else(invalid)?;
+                (&authority[..=closing], port.parse().map_err(|_| invalid())?)
+            }
         }
-        _ => (authority, 5432),
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, port.parse().map_err(|_| invalid())?),
+            None => (authority, 5432),
+        }
     };
     if host.is_empty() {
         return Err(invalid());
@@ -1024,7 +1034,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: a bracketed IPv6 host without a port is rejected instead of using 5432"]
     fn bracketed_ipv6_hosts_without_a_port_use_the_default() {
         let config = db("jdbc:postgresql://[::1]/d").unwrap();
         assert_eq!((config.host.as_str(), config.port), ("::1", 5432));
