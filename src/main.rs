@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use notification_service_rs::app::{App, Options};
 use notification_service_rs::config::Config;
-use notification_service_rs::{db, logging, telemetry};
+use notification_service_rs::{bugs, db, logging, telemetry};
 
 fn main() -> ExitCode {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -22,6 +22,10 @@ fn main() -> ExitCode {
     };
     logging::init(config.log_format);
     logging::install_panic_hook();
+    bugs::init(config.bug_mode);
+    if config.bug_mode {
+        tracing::warn!("Bug mode is ON: planted defects are active (training only)");
+    }
     // The OTLP exporter's blocking HTTP client must be built outside the async runtime.
     let telemetry = match telemetry::Telemetry::init(&config.tracing) {
         Ok(telemetry) => telemetry,

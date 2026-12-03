@@ -57,3 +57,6 @@ signature) is documented in awesome-localstack `docs/NOTIFICATION_SERVICE_CONTRA
 - A delivery whose stored signing secret does not decrypt is logged at ERROR (check
   `WEBHOOKS_SECRET_ENCRYPTION_PASSWORD` and `_SALT`) and backs off like any failed attempt.
 - `Debug` output of the configuration never contains passwords, keys or tokens.
+- `APP_BUG_MODE` (default `false`) switches on planted defects for manual-testing training
+  (`src/bugs.rs`) and logs one WARN at start-up. The service refuses to start with it on and
+  `APP_DEPLOYMENT=production`.

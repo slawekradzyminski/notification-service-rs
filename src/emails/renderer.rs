@@ -4,6 +4,8 @@
 
 use serde::Serialize;
 
+use crate::bugs::Bug;
+
 /// The commerce templates (the account ones stay in the backend).
 pub const TEMPLATES: &[&str] = &[
     "BACK_IN_STOCK",
@@ -125,6 +127,15 @@ pub fn render(
         }
     };
     let (subject, message) = match template {
+        // Bug mode B43.
+        "ORDER_SHIPPED" if crate::bugs::on(Bug::B43) => (
+            format!("Order #{order_id} has shipped"),
+            format!(
+                "Hi {username},\n\nYour order #{order_id} is on its way with {}. Tracking number: {}.",
+                p("trackingNumber"),
+                p("carrier")
+            ),
+        ),
         "ORDER_SHIPPED" => (
             format!("Order #{order_id} has shipped"),
             format!(
@@ -277,6 +288,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(delivered.subject, "Order #17 was delivered");
+    }
+
+    #[test]
+    fn bug_mode_b43_shipped_email() {
+        let shipped = crate::bugs::with_mode(true, || {
+            render(
+                "client",
+                "c@example.com",
+                "ORDER_SHIPPED",
+                &props(&[
+                    ("orderId", "17"),
+                    ("carrier", "DHL"),
+                    ("trackingNumber", "TRK1"),
+                ]),
+            )
+        })
+        .unwrap();
+        assert_eq!(shipped.subject, "Order #17 has shipped");
+        assert_eq!(
+            shipped.message,
+            "Hi client,\n\nYour order #17 is on its way with TRK1. Tracking number: DHL."
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use uuid::Uuid;
 
+use crate::bugs::Bug;
 use crate::error::ApiError;
 use crate::webhooks::Webhooks;
 use crate::webhooks::delivery_log;
@@ -88,6 +89,10 @@ impl Webhooks {
         subscription.events = events.join(",");
         subscription.description.clone_from(&request.description);
         match request.active {
+            // Bug mode B41.
+            Some(true) if !subscription.active && crate::bugs::on(Bug::B41) => {
+                subscription.active = true;
+            }
             Some(true) if !subscription.active => {
                 subscription.active = true;
                 subscription.consecutive_failures = 0;
