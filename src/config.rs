@@ -177,6 +177,8 @@ pub struct Config {
     pub jwks_refresh_interval: Duration,
     pub exposed_endpoints: Vec<String>,
     pub log_format: LogFormat,
+    /// `APP_BUG_MODE`: planted training defects (`crate::bugs`). Never on in production.
+    pub bug_mode: bool,
 }
 
 /// Shows whether a secret setting is set, never its value.
@@ -288,6 +290,7 @@ impl fmt::Debug for Config {
             .field("jwks_refresh_interval", &self.jwks_refresh_interval)
             .field("exposed_endpoints", &self.exposed_endpoints)
             .field("log_format", &self.log_format)
+            .field("bug_mode", &self.bug_mode)
             .finish()
     }
 }
@@ -386,6 +389,7 @@ impl Config {
             }
             None => "local-notification-token".into(),
         };
+        let bug_mode = bug_mode(s)?;
         let broker_default = if s.docker {
             "tcp://activemq:61616"
         } else {
@@ -455,6 +459,7 @@ impl Config {
                 }
                 _ => LogFormat::Plain,
             },
+            bug_mode,
         })
     }
 
@@ -463,6 +468,23 @@ impl Config {
             .iter()
             .any(|name| name == "*" || name == endpoint)
     }
+}
+
+/// `APP_BUG_MODE` (empty means off); refused with `APP_DEPLOYMENT=production`.
+fn bug_mode(s: &Settings) -> Result<bool, String> {
+    let bug_mode = match s.raw("APP_BUG_MODE") {
+        Some(value) if !value.trim().is_empty() => s.boolean("APP_BUG_MODE", false)?,
+        _ => false,
+    };
+    let production = s
+        .raw("APP_DEPLOYMENT")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("production"));
+    if bug_mode && production {
+        return Err(
+            "APP_BUG_MODE must be off in production: it plants defects for training".into(),
+        );
+    }
+    Ok(bug_mode)
 }
 
 fn email(s: &Settings) -> Result<EmailConfig, String> {
@@ -919,6 +941,58 @@ mod tests {
             Config::load(&settings(&[])).unwrap().log_format,
             LogFormat::Plain
         );
+    }
+
+    #[test]
+    fn bug_mode_is_off_by_default_and_read_like_other_booleans() {
+        assert!(!Config::load(&settings(&[])).unwrap().bug_mode);
+        assert!(
+            !Config::load(&settings(&[("APP_BUG_MODE", " ")]))
+                .unwrap()
+                .bug_mode
+        );
+        for on in ["true", "ON", "yes", "1"] {
+            assert!(
+                Config::load(&settings(&[("APP_BUG_MODE", on)]))
+                    .unwrap()
+                    .bug_mode,
+                "{on}"
+            );
+        }
+        assert_eq!(
+            Config::load(&settings(&[("APP_BUG_MODE", "maybe")])).err(),
+            Some("APP_BUG_MODE: 'maybe' is not a boolean".into())
+        );
+    }
+
+    #[test]
+    fn bug_mode_is_refused_in_production() {
+        for deployment in ["production", " Production "] {
+            assert_eq!(
+                Config::load(&settings(&[
+                    ("APP_BUG_MODE", "true"),
+                    ("APP_DEPLOYMENT", deployment),
+                ]))
+                .err(),
+                Some(
+                    "APP_BUG_MODE must be off in production: it plants defects for training".into()
+                )
+            );
+        }
+        let local = Config::load(&settings(&[
+            ("APP_BUG_MODE", "true"),
+            ("SPRING_PROFILES_ACTIVE", "docker,demo"),
+            ("NOTIFICATION_SERVICE_TOKEN", "token"),
+            ("APP_DEPLOYMENT", "local"),
+        ]))
+        .unwrap();
+        assert!(local.bug_mode);
+        let production_off = Config::load(&settings(&[
+            ("APP_BUG_MODE", "false"),
+            ("APP_DEPLOYMENT", "production"),
+        ]))
+        .unwrap();
+        assert!(!production_off.bug_mode);
     }
 
     #[test]

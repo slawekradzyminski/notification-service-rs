@@ -11,6 +11,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::backend::FeedEvent;
+use crate::bugs::Bug;
 use crate::correlation;
 use crate::webhooks::Webhooks;
 use crate::webhooks::event_types::PING;
@@ -194,7 +195,7 @@ impl Webhooks {
         let mut payload: Option<String> = None;
         let mut created = Vec::new();
         for subscription in subscriptions {
-            if !subscription.subscribes_to(event.type_name()) {
+            if !subscribed(&subscription, event.type_name()) {
                 continue;
             }
             if payload.is_none() {
@@ -459,9 +460,57 @@ impl From<sqlx::Error> for RecordError {
     }
 }
 
+fn subscribed(subscription: &Subscription, event_type: &str) -> bool {
+    // Bug mode B42.
+    if crate::bugs::on(Bug::B42) {
+        let family = |name: &str| name.split('.').next().unwrap_or_default().to_string();
+        return subscription
+            .event_list()
+            .iter()
+            .any(|name| family(name) == family(event_type));
+    }
+    subscription.subscribes_to(event_type)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn subscription(events: &str) -> Subscription {
+        let at = chrono::Utc::now();
+        Subscription {
+            id: 1,
+            username: "client".into(),
+            url: "inbox://x".into(),
+            description: None,
+            events: events.into(),
+            secret: String::new(),
+            active: true,
+            consecutive_failures: 0,
+            disabled_reason: None,
+            created_at: at,
+            updated_at: at,
+        }
+    }
+
+    #[test]
+    fn events_match_subscribed_types_exactly() {
+        let paid = subscription("order.paid");
+        assert!(subscribed(&paid, "order.paid"));
+        assert!(!subscribed(&paid, "order.created"));
+        assert!(!subscribed(&paid, "order.cancelled"));
+    }
+
+    #[test]
+    fn bug_mode_b42_event_matching() {
+        let paid = subscription("order.paid");
+        crate::bugs::with_mode(true, || {
+            assert!(subscribed(&paid, "order.paid"));
+            assert!(subscribed(&paid, "order.created"));
+            assert!(subscribed(&paid, "order.cancelled"));
+            assert!(!subscribed(&paid, "return.updated"));
+        });
+    }
 
     #[test]
     fn backoff_starts_at_one_minute_and_doubles() {

@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::amqp::{BrokerError, EmailProducer};
+use crate::bugs::Bug;
 use crate::clock::Clock;
 use crate::config::{EmailConfig, EmailTransport};
 use crate::correlation;
@@ -329,15 +330,20 @@ impl Emails {
                 .bind(&owner)
                 .fetch_one(&self.pool)
                 .await?;
-        let rows: Vec<EmailRow> = sqlx::query_as(
+        // Bug mode B44.
+        let sql = if crate::bugs::on(Bug::B44) {
             "SELECT * FROM notification_emails WHERE username = $1 \
-             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
-        )
-        .bind(&owner)
-        .bind(size)
-        .bind(page.saturating_mul(size))
-        .fetch_all(&self.pool)
-        .await?;
+             ORDER BY created_at ASC, id ASC LIMIT $2 OFFSET $3"
+        } else {
+            "SELECT * FROM notification_emails WHERE username = $1 \
+             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3"
+        };
+        let rows: Vec<EmailRow> = sqlx::query_as(sql)
+            .bind(&owner)
+            .bind(size)
+            .bind(page.saturating_mul(size))
+            .fetch_all(&self.pool)
+            .await?;
         Ok(Page::new(
             rows.iter().map(NotificationEmailDto::from).collect(),
             page,
