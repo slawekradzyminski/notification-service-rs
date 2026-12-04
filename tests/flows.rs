@@ -546,8 +546,16 @@ async fn requested_emails_are_rendered_sent_once_and_listed() {
     assert_eq!(
         app.app.events.poll().await,
         4,
-        "the malformed event is skipped, not blocking"
+        "the malformed event is parked, not blocking"
     );
+    let parked: (i64, String, String) =
+        sqlx::query_as("SELECT sequence, type, reason FROM parked_events")
+            .fetch_one(app.pool())
+            .await
+            .unwrap();
+    assert_eq!(parked.0, 3);
+    assert_eq!(parked.1, "notification.requested");
+    assert!(parked.2.contains("NO_SUCH_TEMPLATE"), "{}", parked.2);
     let admin = token("admin", "ROLE_ADMIN");
     let (_, outbox) = app.get("/api/v1/local/notifications/outbox", &admin).await;
     let outbox = outbox.as_array().unwrap();
