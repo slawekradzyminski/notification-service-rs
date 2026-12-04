@@ -37,25 +37,6 @@ impl EmailTransport {
     }
 }
 
-/// How the backend's commerce events arrive (`EVENTS_TRANSPORT`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventTransport {
-    Feed,
-    Broker,
-}
-
-impl EventTransport {
-    pub fn parse(value: &str) -> Result<Self, String> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "feed" => Ok(Self::Feed),
-            "broker" => Ok(Self::Broker),
-            _ => Err(format!(
-                "notification.events.transport must be 'feed' or 'broker' but was '{value}'"
-            )),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogFormat {
     Plain,
@@ -85,10 +66,7 @@ pub struct BrokerConfig {
 #[derive(Clone, Debug)]
 pub struct EventsConfig {
     pub enabled: bool,
-    pub transport: EventTransport,
     pub poll_interval: Duration,
-    pub broker_address: String,
-    pub broker_concurrency: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -410,20 +388,8 @@ impl Config {
             service_token,
             events: EventsConfig {
                 enabled: s.boolean("NOTIFICATION_EVENTS_ENABLED", true)?,
-                transport: EventTransport::parse(&s.first(
-                    &["EVENTS_TRANSPORT", "NOTIFICATION_EVENTS_TRANSPORT"],
-                    "feed",
-                ))?,
                 poll_interval: s
                     .duration("NOTIFICATION_EVENTS_POLL_INTERVAL", Duration::from_secs(5))?,
-                broker_address: s.first(
-                    &[
-                        "EVENTS_BROKER_ADDRESS",
-                        "NOTIFICATION_EVENTS_BROKER_ADDRESS",
-                    ],
-                    "awesome.commerce.events",
-                ),
-                broker_concurrency: s.number::<usize>("EVENTS_BROKER_CONCURRENCY", 1)?.max(1),
             },
             broker: BrokerConfig {
                 host: broker_host,
@@ -722,7 +688,6 @@ mod tests {
         assert_eq!(config.backend_base_url, "http://localhost:4001");
         assert_eq!(config.service_token, "local-notification-token");
         assert_eq!(config.email.transport, EmailTransport::LocalOutbox);
-        assert_eq!(config.events.transport, EventTransport::Feed);
         assert_eq!(config.webhooks.max_attempts, 8);
         assert_eq!(config.events.poll_interval, Duration::from_secs(5));
         assert!(
@@ -779,7 +744,6 @@ mod tests {
     #[test]
     fn invalid_transports_fail_the_start() {
         assert!(Config::load(&settings(&[("NOTIFICATION_EMAIL_TRANSPORT", "smtp")])).is_err());
-        assert!(Config::load(&settings(&[("EVENTS_TRANSPORT", "kafka")])).is_err());
         assert!(Config::load(&settings(&[("WEBHOOKS_TIMEOUT", "soon")])).is_err());
     }
 
@@ -839,26 +803,6 @@ mod tests {
     }
 
     #[test]
-    fn the_short_event_variables_win_over_the_long_ones() {
-        let config = Config::load(&settings(&[
-            ("EVENTS_TRANSPORT", "broker"),
-            ("NOTIFICATION_EVENTS_TRANSPORT", "feed"),
-            ("EVENTS_BROKER_ADDRESS", "short"),
-            ("NOTIFICATION_EVENTS_BROKER_ADDRESS", "long"),
-        ]))
-        .unwrap();
-        assert_eq!(config.events.transport, EventTransport::Broker);
-        assert_eq!(config.events.broker_address, "short");
-        let config = Config::load(&settings(&[
-            ("NOTIFICATION_EVENTS_TRANSPORT", " BROKER "),
-            ("NOTIFICATION_EVENTS_BROKER_ADDRESS", "long"),
-        ]))
-        .unwrap();
-        assert_eq!(config.events.transport, EventTransport::Broker);
-        assert_eq!(config.events.broker_address, "long");
-    }
-
-    #[test]
     fn the_outbox_key_has_two_names() {
         let key = |pairs: &[(&str, &str)]| {
             Config::load(&settings(pairs))
@@ -883,12 +827,10 @@ mod tests {
     #[test]
     fn zero_sizes_are_raised_to_one() {
         let config = Config::load(&settings(&[
-            ("EVENTS_BROKER_CONCURRENCY", "0"),
             ("NOTIFICATION_EMAIL_LOCAL_OUTBOX_CAPACITY", "0"),
             ("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE", "0"),
         ]))
         .unwrap();
-        assert_eq!(config.events.broker_concurrency, 1);
         assert_eq!(config.email.local_outbox_capacity, 1);
         assert_eq!(config.database.max_connections, 1);
     }
@@ -1056,11 +998,6 @@ mod tests {
         assert!(EmailTransport::parse("local_outbox").is_err());
         assert_eq!(EmailTransport::Jms.name(), "JMS");
         assert_eq!(EmailTransport::LocalOutbox.name(), "LOCAL_OUTBOX");
-        assert_eq!(EventTransport::parse("Feed"), Ok(EventTransport::Feed));
-        assert_eq!(
-            EventTransport::parse("kafka"),
-            Err("notification.events.transport must be 'feed' or 'broker' but was 'kafka'".into())
-        );
     }
 
     #[test]

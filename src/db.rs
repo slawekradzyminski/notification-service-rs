@@ -1,6 +1,6 @@
 //! The PostgreSQL pool and the schema migration.
 //!
-//! Migrations (`migrations/V1__notification_schema.sql`) are applied with Flyway's bookkeeping:
+//! Migrations (`migrations/V*__*.sql`) are applied with Flyway's bookkeeping:
 //! the `flyway_schema_history` table, its row layout and the CRC32 checksum. Databases already
 //! migrated by Flyway are used as they are, so the script must never change byte for byte.
 
@@ -19,12 +19,20 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: "1",
-    description: "notification schema",
-    script: "V1__notification_schema.sql",
-    sql: include_str!("../migrations/V1__notification_schema.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: "1",
+        description: "notification schema",
+        script: "V1__notification_schema.sql",
+        sql: include_str!("../migrations/V1__notification_schema.sql"),
+    },
+    Migration {
+        version: "2",
+        description: "parked events",
+        script: "V2__parked_events.sql",
+        sql: include_str!("../migrations/V2__parked_events.sql"),
+    },
+];
 
 const HISTORY: &str = "flyway_schema_history";
 /// Serialises migrations of concurrent instances (Flyway takes an advisory lock too).

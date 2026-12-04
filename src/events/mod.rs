@@ -1,18 +1,13 @@
-//! The backend's commerce events, from the HTTP feed (`GET /internal/v1/events`, transport
-//! `feed`) or from this service's Artemis queue (transport `broker`). Both run the same handlers:
+//! The backend's commerce events, from the HTTP feed (`GET /internal/v1/events`):
 //! webhook-eligible types become deliveries, `notification.requested` becomes an email.
 //!
-//! Feed: one transaction per event locks the cursor row (`event_cursors`, consumer
+//! One transaction per event locks the cursor row (`event_cursors`, consumer
 //! `notification-service`), skips known ids (`processed_events`), applies the handler, records the
 //! id and advances the cursor. An unavailable backend, a database failure or an unexpected failure
 //! ends the poll with the cursor unchanged; only a poison event (malformed content, a constraint
-//! violation, a backend 4xx) is logged and skipped.
-//!
-//! Broker: the same handling in one transaction per message, deduplicated by event id only and
-//! without the cursor; every failure is returned, so the message is redelivered and finally
-//! dead-lettered by the broker.
+//! violation, a backend 4xx) is parked: written to `parked_events` with the reason, recorded as
+//! processed and passed.
 
-pub mod broker;
 pub mod handlers;
 
 use std::sync::Arc;
@@ -255,7 +250,7 @@ impl Events {
                 self.run_after_commit(work).await;
                 true
             }
-            Err(EventError::Poison(cause)) => self.skip(event, &cause).await,
+            Err(EventError::Poison(cause)) => self.park(event, &cause).await,
             Err(EventError::Infrastructure(cause)) => {
                 tracing::warn!(
                     "Event {id} (sequence {}, type {}) failed for a reason outside the event (database, \
@@ -305,22 +300,46 @@ impl Events {
         Ok(work)
     }
 
-    /// Records a poison event as processed and moves past it; `false` (stop the poll, cursor
-    /// unchanged) when even that fails.
-    async fn skip(&self, event: &FeedEvent, cause: &str) -> bool {
+    /// Writes a poison event to `parked_events` with the reason, records it as processed and moves
+    /// past it; `false` (stop the poll, cursor unchanged) when even that fails. Re-handle a parked
+    /// event (after a fix) by deleting its `processed_events` row and moving the cursor back before
+    /// its sequence.
+    async fn park(&self, event: &FeedEvent, cause: &str) -> bool {
         let id = event.id.map_or_default(|id| id.to_string());
         tracing::error!(
-            "Event {id} (sequence {}, type {}) cannot be handled and is skipped: {cause}",
+            "Event {id} (sequence {}, type {}) cannot be handled and is parked: {cause}",
             event.sequence,
             event.type_name()
         );
         let result: Result<(), sqlx::Error> = async {
             let mut tx = self.pool.begin().await?;
             let cursor = self.locked_cursor(&mut tx).await?;
-            if let Some(event_id) = event.id
-                && !self.is_processed(&mut tx, event_id).await?
-            {
-                self.mark_processed(&mut tx, event_id).await?;
+            let seen = match event.id {
+                Some(event_id) => self.is_processed(&mut tx, event_id).await?,
+                None => false,
+            };
+            if !seen {
+                sqlx::query(
+                    "INSERT INTO parked_events (event_id, sequence, type, order_id, data, reason, parked_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                )
+                .bind(event.id)
+                .bind(event.sequence)
+                .bind(event.type_name())
+                .bind(event.order_id)
+                .bind(
+                    event
+                        .data
+                        .as_ref()
+                        .map_or_else(|| "null".to_owned(), ToString::to_string),
+                )
+                .bind(cause)
+                .bind(self.clock.local_now())
+                .execute(&mut *tx)
+                .await?;
+                if let Some(event_id) = event.id {
+                    self.mark_processed(&mut tx, event_id).await?;
+                }
             }
             self.advance(&mut tx, cursor, event.sequence).await?;
             tx.commit().await
@@ -329,82 +348,10 @@ impl Events {
         match result {
             Ok(()) => true,
             Err(error) => {
-                tracing::warn!(
-                    "Could not record skipped event {id}; the next poll retries it: {error}"
-                );
+                tracing::warn!("Could not park event {id}; the next poll retries it: {error}");
                 false
             }
         }
-    }
-
-    /// Handles one event delivered by the broker, in its own transaction: an event id already in
-    /// `processed_events` is skipped, anything else goes to its handler and is recorded. Every
-    /// failure is returned, so the broker redelivers the message and finally dead-letters it.
-    ///
-    /// # Errors
-    ///
-    /// Whatever failed, poison or not.
-    pub async fn process_delivered(&self, event: &FeedEvent) -> Result<bool, EventError> {
-        let (context, span) = self.span(event);
-        correlation::scope(context, async {
-            let result = self.handle_delivered(event).await;
-            let id = event.id.map_or_default(|id| id.to_string());
-            match &result {
-                Ok(Some(work)) => {
-                    tracing::info!(
-                        "Handled event {id} ({} #{}) from the broker",
-                        event.type_name(),
-                        event.sequence
-                    );
-                    let _ = work;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    span.error(error.message());
-                    tracing::warn!(
-                        "Event {id} ({} #{}) failed; the broker will redeliver it: {}",
-                        event.type_name(),
-                        event.sequence,
-                        error.message()
-                    );
-                }
-            }
-            match result {
-                Ok(Some(work)) => {
-                    self.run_after_commit(work).await;
-                    Ok(true)
-                }
-                Ok(None) => Ok(false),
-                Err(error) => Err(error),
-            }
-        })
-        .await
-    }
-
-    async fn handle_delivered(&self, event: &FeedEvent) -> Result<Option<AfterCommit>, EventError> {
-        let event_id = event
-            .id
-            .ok_or_else(|| EventError::Poison("Event message has no id or type".into()))?;
-        let mut tx = self.pool.begin().await?;
-        if self.is_processed(&mut tx, event_id).await? {
-            tracing::info!(
-                "Event {event_id} ({} #{}) was already processed; duplicate delivery acknowledged",
-                event.type_name(),
-                event.sequence
-            );
-            return Ok(None);
-        }
-        let Some(handler) = handlers::handler_for(event.type_name()) else {
-            tracing::warn!(
-                "Event {event_id} has unhandled type {}; acknowledged without effect",
-                event.type_name()
-            );
-            return Ok(None);
-        };
-        let work = Box::pin(handlers::handle(handler, self, &mut tx, event)).await?;
-        self.mark_processed(&mut tx, event_id).await?;
-        tx.commit().await?;
-        Ok(Some(work))
     }
 }
 

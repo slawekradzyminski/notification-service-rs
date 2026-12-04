@@ -18,22 +18,24 @@ signature) is documented in awesome-localstack `docs/NOTIFICATION_SERVICE_CONTRA
 
 - **Configuration names are part of the contract.** Deployments set `SPRING_PROFILES_ACTIVE`,
   `SPRING_DATASOURCE_*` (a JDBC-style URL), `SPRING_ARTEMIS_*` and the `NOTIFICATION_*`,
-  `EVENTS_*`, `WEBHOOKS_*`, `SECURITY_RATE_LIMIT_*`, `TRACING_*`, `JWT_*` variables; the names,
+  `WEBHOOKS_*`, `SECURITY_RATE_LIMIT_*`, `TRACING_*`, `JWT_*` variables; the names,
   defaults and duration/boolean syntax stay as they are (`src/config.rs`, `src/durations.rs`).
   Extra arguments such as `-Xmx64m` are ignored.
-- **Artemis over AMQP 1.0** (`fe2o3-amqp`). The broker's default acceptor on 61616 speaks AMQP, so
-  the same URL and credentials work. A failed event is settled `modified {delivery-failed}` and the
-  broker's address settings redeliver and dead-letter it to `DLQ.<queue>`; emails go to queue
-  `email` as durable JMS TextMessages with the `_awesome_` type id.
+- **Commerce events come from the backend's feed** (`GET /internal/v1/events`, every 5 s). A
+  poison event (malformed content, a constraint violation, a backend 4xx) is written to
+  `parked_events` with the reason, recorded as processed and passed; any other failure ends the
+  poll with the cursor unchanged. To handle a parked event again after a fix, delete its
+  `processed_events` row and move the cursor back before its `sequence`.
+- **Emails go to Artemis over AMQP 1.0** (`fe2o3-amqp`, transport `jms`): queue `email` on the
+  broker's default acceptor (61616), as durable JMS TextMessages with the `_awesome_` type id.
 - **Migrations use Flyway's bookkeeping** (`flyway_schema_history`, CRC32 checksum 1835388372 for
-  V1), so existing databases are used as they are. Never edit an applied migration.
+  V1, -1673508854 for V2), so existing databases are used as they are. Never edit an applied migration.
 - **Explicit route table** instead of axum routing: a literal segment beats a variable, 405 with
   `Allow`, OPTIONS and HEAD, and authentication before routing (unknown paths are 401 without a
   token, 404 with one).
 - **Static OpenAPI document** (`openapi/api-docs.json`); the server URL comes from
   `X-Forwarded-*` at run time and the outbox path is dropped with the `jms` transport.
-- **Webhook bodies are the backend's bytes**, decimals included (`40.00` stays `40.00`), in both
-  feed and broker mode.
+- **Webhook bodies are the backend's bytes**, decimals included (`40.00` stays `40.00`).
 - **Signing secrets at rest** use AES-256-GCM with a PBKDF2-HMAC-SHA1 key (`src/webhooks/secrets.rs`);
   the format is fixed so stored rows keep decrypting.
 - **Metrics** (`/actuator/prometheus`): `http_server_requests_seconds{_count,_sum,_max}`,
@@ -48,7 +50,7 @@ signature) is documented in awesome-localstack `docs/NOTIFICATION_SERVICE_CONTRA
 - A panic is logged as one ERROR line (logger `panic`, in the configured plain or ECS format) with
   its location; `RUST_BACKTRACE=1` adds the backtrace. A request whose handler panics answers 500
   with `{timestamp, status, error, path}`.
-- The webhook and email dispatch workers and the broker consumers restart after a panic (1 s
+- The webhook and email dispatch workers restart after a panic (1 s
   backoff, doubling up to 60 s; logged as `<worker> panicked (...); restarting it in <n> ms`). A
   delivery or email the panicking attempt had claimed is retried by the retry job once its lease
   has passed.

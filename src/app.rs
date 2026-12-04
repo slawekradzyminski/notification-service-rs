@@ -1,5 +1,5 @@
-//! Wires the service from its configuration and runs the background work: the feed poller (or
-//! the broker consumers), the webhook and email retry jobs and the one-time webhook import.
+//! Wires the service from its configuration and runs the background work: the feed poller, the
+//! webhook and email retry jobs and the one-time webhook import.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,10 +10,10 @@ use crate::amqp::EmailProducer;
 use crate::auth::{KeySource, TokenValidator};
 use crate::backend::BackendClient;
 use crate::clock::Clock;
-use crate::config::{Config, EmailTransport, EventTransport};
+use crate::config::{Config, EmailTransport};
 use crate::db;
 use crate::emails::Emails;
-use crate::events::{Events, broker};
+use crate::events::Events;
 use crate::http::{self, AppState};
 use crate::metrics::Metrics;
 use crate::ratelimit::RateLimiter;
@@ -148,32 +148,23 @@ impl App {
         http::router(self.state.clone())
     }
 
-    /// Starts the dispatch workers, the schedules and (with the broker transport) the consumers.
+    /// Starts the dispatch workers and the schedules.
     pub fn start_background(&self) {
         self.state.webhooks.start_workers();
         self.state.emails.start_worker();
         let config = &self.config;
-        match config.events.transport {
-            EventTransport::Feed if config.events.enabled => {
-                let events = self.events.clone();
-                schedule(
-                    config.events.poll_interval,
-                    config.events.poll_interval,
-                    move || {
-                        let events = events.clone();
-                        async move {
-                            Box::pin(events.poll()).await;
-                        }
-                    },
-                );
-            }
-            EventTransport::Feed => {}
-            EventTransport::Broker => broker::start(
-                &self.events,
-                &config.broker,
-                &config.events.broker_address,
-                config.events.broker_concurrency,
-            ),
+        if config.events.enabled {
+            let events = self.events.clone();
+            schedule(
+                config.events.poll_interval,
+                config.events.poll_interval,
+                move || {
+                    let events = events.clone();
+                    async move {
+                        Box::pin(events.poll()).await;
+                    }
+                },
+            );
         }
         if config.webhooks.retry.enabled {
             let webhooks = self.state.webhooks.clone();
