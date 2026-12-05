@@ -765,3 +765,32 @@ async fn subscriptions_and_inboxes_are_imported_once_with_ids_tokens_and_secrets
         "ids continue after the imported ones"
     );
 }
+
+#[tokio::test]
+async fn an_order_cancellation_email_names_the_card_refund() {
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
+    app.backend.publish(&email_event(
+        1,
+        "00000000-0000-0000-0000-00000000c001",
+        "ORDER_CANCELLED",
+        r#"{"currency":"USD","orderId":"77","reason":"CUSTOMER","refundAmount":"34.00"}"#,
+    ));
+    assert_eq!(app.app.events.poll().await, 1);
+    let admin = token("admin", "ROLE_ADMIN");
+    let (_, outbox) = app.get("/api/v1/local/notifications/outbox", &admin).await;
+    let outbox = outbox.as_array().unwrap();
+    assert_eq!(outbox.len(), 1, "{outbox:?}");
+    assert_eq!(outbox[0]["payload"]["template"], json!("ORDER_CANCELLED"));
+    assert_eq!(
+        outbox[0]["payload"]["subject"],
+        json!("Order #77 was cancelled")
+    );
+    assert_eq!(
+        outbox[0]["payload"]["message"],
+        json!(
+            "Hi client,\n\nYour order #77 was cancelled at your request. We are refunding 34.00 USD to your card; it may take a few days to appear."
+        )
+    );
+}

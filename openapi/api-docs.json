@@ -2171,7 +2171,7 @@
               "SHIPMENT_OUT_FOR_DELIVERY",
               "SHIPMENT_DELIVERY_FAILED",
               "LOYALTY_POINTS_EARNED",
-              "GIFT_CARD_ISSUED"
+              "GIFT_CARD_ISSUED","ORDER_CANCELLED"
             ],
             "example": "PAYMENT_RECEIVED"
           },
@@ -2298,7 +2298,7 @@
               "SHIPMENT_OUT_FOR_DELIVERY",
               "SHIPMENT_DELIVERY_FAILED",
               "LOYALTY_POINTS_EARNED",
-              "GIFT_CARD_ISSUED"
+              "GIFT_CARD_ISSUED","ORDER_CANCELLED"
             ]
           },
           "properties": {
