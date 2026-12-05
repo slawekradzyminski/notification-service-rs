@@ -18,6 +18,7 @@ pub const TEMPLATES: &[&str] = &[
     "SHIPMENT_DELIVERY_FAILED",
     "LOYALTY_POINTS_EARNED",
     "GIFT_CARD_ISSUED",
+    "ORDER_CANCELLED",
 ];
 
 const DEFAULT_CURRENCY: &str = "USD";
@@ -63,6 +64,7 @@ fn required(template: &str) -> Option<&'static [&'static str]> {
             &["orderId", "carrier", "trackingNumber"]
         }
         "ORDER_DELIVERED" => &["orderId"],
+        "ORDER_CANCELLED" => &["orderId", "reason"],
         "RETURN_UPDATED" => &["returnId", "orderId", "status"],
         "BACK_IN_STOCK" => &["productId", "productName"],
         "PAYMENT_RECEIVED" => &["orderId", "amount"],
@@ -98,6 +100,18 @@ pub fn validate(template: &str, properties: &Properties) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Why an `ORDER_CANCELLED` order was cancelled, as the end of "Your order #1 was cancelled"
+/// (the backend's `CancellationReason`).
+fn cancellation_cause(reason: &str) -> &'static str {
+    match reason {
+        "CUSTOMER" => " at your request",
+        "ADMIN" => " by our team",
+        "RESERVATION_EXPIRED" => " because it was not paid in time",
+        "WAREHOUSE" => " because we could not fulfil it",
+        _ => "",
+    }
 }
 
 /// # Errors
@@ -150,6 +164,38 @@ pub fn render(
                 "Hi {username},\n\nYour order #{order_id} was delivered. You can now review the products and request a return within 30 days."
             ),
         ),
+        "ORDER_CANCELLED" => {
+            let because = cancellation_cause(&p("reason"));
+            let mut returns = vec![if blank(get(&properties, "refundAmount")) {
+                " Nothing was charged to your card; a card payment still being processed will be voided."
+                    .to_string()
+            } else {
+                format!(
+                    " We are refunding {} {} to your card; it may take a few days to appear.",
+                    p("refundAmount"),
+                    currency()
+                )
+            }];
+            if !blank(get(&properties, "giftCardAmount")) {
+                returns.push(format!(
+                    " {} {DEFAULT_CURRENCY} is back on your gift card.",
+                    p("giftCardAmount")
+                ));
+            }
+            if !blank(get(&properties, "pointsRestored")) {
+                returns.push(format!(
+                    " {} loyalty points are back in your account.",
+                    p("pointsRestored")
+                ));
+            }
+            let returns = returns.concat();
+            (
+                format!("Order #{order_id} was cancelled"),
+                format!(
+                    "Hi {username},\n\nYour order #{order_id} was cancelled{because}.{returns}"
+                ),
+            )
+        }
         "RETURN_UPDATED" => {
             let refund = if blank(get(&properties, "refundAmount")) {
                 String::new()
@@ -663,10 +709,60 @@ mod tests {
     }
 
     #[test]
-    fn there_are_ten_distinct_templates() {
+    fn there_are_eleven_distinct_templates() {
         let mut names = TEMPLATES.to_vec();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 11);
+    }
+
+    #[test]
+    fn cancellations_name_the_cause_and_what_goes_back() {
+        let plain = render(
+            "ann",
+            "a@x.io",
+            "ORDER_CANCELLED",
+            &props(&[("orderId", "8"), ("reason", "CUSTOMER")]),
+        )
+        .unwrap();
+        assert_eq!(plain.subject, "Order #8 was cancelled");
+        assert_eq!(
+            plain.message,
+            "Hi ann,\n\nYour order #8 was cancelled at your request. Nothing was charged to your card; a card payment still being processed will be voided."
+        );
+        let paid = render(
+            "ann",
+            "a@x.io",
+            "ORDER_CANCELLED",
+            &props(&[
+                ("orderId", "8"),
+                ("reason", "ADMIN"),
+                ("refundAmount", "30.00"),
+                ("currency", "EUR"),
+                ("giftCardAmount", "10.00"),
+                ("pointsRestored", "500"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            paid.message,
+            "Hi ann,\n\nYour order #8 was cancelled by our team. We are refunding 30.00 EUR to your card; it may take a few days to appear. 10.00 USD is back on your gift card. 500 loyalty points are back in your account."
+        );
+        let cause = |reason: &str| {
+            render(
+                "ann",
+                "a@x.io",
+                "ORDER_CANCELLED",
+                &props(&[("orderId", "8"), ("reason", reason), ("refundAmount", " ")]),
+            )
+            .unwrap()
+            .message
+        };
+        assert!(
+            cause("RESERVATION_EXPIRED")
+                .contains("cancelled because it was not paid in time. Nothing")
+        );
+        assert!(cause("WAREHOUSE").contains("cancelled because we could not fulfil it."));
+        assert!(cause("OTHER").contains("order #8 was cancelled. Nothing"));
     }
 }
