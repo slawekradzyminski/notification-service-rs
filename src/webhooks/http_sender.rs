@@ -55,6 +55,10 @@ impl Default for HttpSender {
 
 impl HttpSender {
     pub fn with_roots(roots: RootCertStore) -> Self {
+        #[expect(
+            deprecated,
+            reason = "ring stays the TLS provider; moving to aws-lc-rs (post-quantum key exchange) is a separate change"
+        )]
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

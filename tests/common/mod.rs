@@ -43,7 +43,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 pub const KID: &str = "test-key";
-const IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+const IMAGE: &str = "postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa";
 
 /// The PostgreSQL server URL, or `None` when the database tests are skipped.
 fn server_url() -> Option<&'static str> {

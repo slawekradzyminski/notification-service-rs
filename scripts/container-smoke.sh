@@ -14,8 +14,8 @@ set -euo pipefail
 
 IMAGE="${1:?usage: container-smoke.sh IMAGE}"
 BUSYBOX_IMAGE="busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
-POSTGRES_IMAGE="postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777"
-ARTEMIS_IMAGE="apache/artemis:2.55.0@sha256:a192eee9c46e6352625ca9dbf0beebe4a34c363111c628bbb10c4aff1227341d"
+POSTGRES_IMAGE="postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
+ARTEMIS_IMAGE="apache/artemis:2.58.0@sha256:6ab6342e05768a6b174b5c55fd0bf89276e69709f217f52cb5b5344e25d1aa6f"
 RUN_ID="notification-smoke-$$"
 NETWORK="$RUN_ID"
 PORT="${SMOKE_PORT:-14005}"
@@ -305,8 +305,9 @@ for _ in $(seq 1 40); do
   sleep 0.5
 done
 contains "email sent through Artemis" "$jms_emails" '"template":"PAYMENT_RECEIVED","subject":"Payment received for order #101","status":"SENT"'
+# Artemis 2.58 draws the table with box characters instead of |.
 queue=$(docker exec "$RUN_ID-artemis" /var/lib/artemis-instance/bin/artemis queue stat --user admin --password admin \
-  --queueName email --url tcp://localhost:61616 2>/dev/null | grep '|email' || true)
+  --queueName email --url tcp://localhost:61616 2>/dev/null | sed 's/│/|/g' | grep '|email' || true)
 contains "message waiting on queue email" "$queue" '|email *|.*| *1 *|'
 expect "local outbox gone with jms" "$(status_of -H "Authorization: Bearer $ADMIN" "$jms_base/api/v1/local/notifications/outbox")" 404
 docker stats --no-stream --format 'memory (jms): {{.MemUsage}}' "$RUN_ID-jms"

@@ -211,6 +211,10 @@ impl BackendClient {
             );
         }
         // reqwest is built without a bundled TLS provider; ring is the process-wide one.
+        #[expect(
+            deprecated,
+            reason = "ring stays the TLS provider; moving to aws-lc-rs (post-quantum key exchange) is a separate change"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .connect_timeout(connect_timeout)
