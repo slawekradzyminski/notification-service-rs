@@ -9,6 +9,10 @@ use notification_service_rs::config::Config;
 use notification_service_rs::{bugs, db, logging, telemetry};
 
 fn main() -> ExitCode {
+    #[expect(
+        deprecated,
+        reason = "ring stays the TLS provider; moving to aws-lc-rs (post-quantum key exchange) is a separate change"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         return healthcheck();

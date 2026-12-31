@@ -1,8 +1,8 @@
 [package]
 name = "notification-service-rs"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 description = "notification-service: user webhooks and commerce emails for the Awesome Testing shop"
 repository = "https://github.com/slawekradzyminski/notification-service-rs"
 license = "MIT"
