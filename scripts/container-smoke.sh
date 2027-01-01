@@ -146,7 +146,7 @@ docker run -d --name "$RUN_ID-db" --network "$NETWORK" \
 docker run -d --name "$RUN_ID-artemis" --network "$NETWORK" -e ARTEMIS_USER=admin -e ARTEMIS_PASSWORD=admin \
   -e ANONYMOUS_LOGIN=true -e EXTRA_ARGS="--no-autotune --global-max-size 64M" "$ARTEMIS_IMAGE" >/dev/null
 for _ in $(seq 1 60); do
-  docker exec "$RUN_ID-db" pg_isready -U notification -d notification >/dev/null 2>&1 && break
+  docker exec "$RUN_ID-db" pg_isready -h 127.0.0.1 -U notification -d notification >/dev/null 2>&1 && break
   sleep 1
 done
 sleep 2
